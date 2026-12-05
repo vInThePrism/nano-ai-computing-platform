@@ -15,22 +15,25 @@ class TaskStatus(StrEnum):
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     CANCELED = "CANCELED"
+    FAILED = "FAILED"
+    """Only produced by the Kubernetes backends (the workload itself failed)."""
 
     @property
     def is_terminal(self) -> bool:
         return self in TERMINAL_STATUSES
 
 
-TERMINAL_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.CANCELED})
+TERMINAL_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.CANCELED, TaskStatus.FAILED})
 
 # Allowed transitions. Releasing GPUs is a side effect of RUNNING -> terminal only,
 # so a second complete/cancel is rejected by the state machine before any release
 # code can run (this is what makes complete/cancel safe to retry).
 ALLOWED_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     TaskStatus.QUEUED: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELED}),
-    TaskStatus.RUNNING: frozenset({TaskStatus.COMPLETED, TaskStatus.CANCELED}),
+    TaskStatus.RUNNING: frozenset({TaskStatus.COMPLETED, TaskStatus.CANCELED, TaskStatus.FAILED}),
     TaskStatus.COMPLETED: frozenset(),
     TaskStatus.CANCELED: frozenset(),
+    TaskStatus.FAILED: frozenset(),
 }
 
 
