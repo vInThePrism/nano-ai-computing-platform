@@ -12,6 +12,8 @@ from fastapi import Depends, FastAPI, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from prometheus_client import CollectorRegistry
+from prometheus_fastapi_instrumentator import Instrumentator
 
 from miniai.core import (
     PLACEMENTS,
@@ -31,6 +33,7 @@ from miniai.service import (
 from miniai.settings import Settings
 from miniai.store import InMemoryTaskRepository, SqliteTaskRepository, TaskRepository
 
+from .metrics import PlatformCollector
 from .schemas import ClusterSummary, NodeOut, Problem, TaskCreate, TaskOut
 
 log = logging.getLogger("miniai")
@@ -117,6 +120,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     _install_error_handlers(app)
+
+    # Per-app registry so several apps (tests) in one process don't collide.
+    registry = CollectorRegistry()
+    registry.register(PlatformCollector(lambda: getattr(app.state, "rm", None)))
+    Instrumentator(
+        registry=registry, excluded_handlers=["/metrics", "/healthz", "/readyz"]
+    ).instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
 
     @app.post("/api/v1/tasks", status_code=status.HTTP_201_CREATED, tags=["tasks"])
     def submit_task(body: TaskCreate, rm: RM) -> TaskOut:

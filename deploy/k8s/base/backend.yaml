@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  labels: {app.kubernetes.io/name: miniai-backend}
+spec:
+  # Single writer by design (ADR-0004): one replica, and Recreate so an old and a
+  # new pod never run the scheduler at the same time during a rollout.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: miniai-backend}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: miniai-backend}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: miniai-backend
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: backend
+        image: miniai-backend
+        imagePullPolicy: IfNotPresent
+        ports: [{name: http, containerPort: 8000}]
+        env:
+        - {name: MINIAI_BACKEND, value: simulated}
+        - {name: MINIAI_DB_PATH, value: /data/miniai.db}
+        # liveness = process is alive; readiness = state restored, serving.
+        livenessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 10
+        readinessProbe:
+          httpGet: {path: /readyz, port: http}
+          periodSeconds: 5
+        startupProbe:
+          httpGet: {path: /healthz, port: http}
+          failureThreshold: 30
+          periodSeconds: 2
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {memory: 512Mi}
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: data
+        emptyDir: {}        # overlays replace this with a PVC where persistence matters
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+spec:
+  selector: {app.kubernetes.io/name: miniai-backend}
+  ports: [{name: http, port: 8000, targetPort: http}]

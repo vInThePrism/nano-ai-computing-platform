@@ -72,12 +72,33 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: cd backend && uv sync --locked --all-extras
       - run: make e2e
+      - name: Deploy the platform itself into the cluster and drive it through its API
+        run: |
+          make deploy-kind
+          kubectl -n miniai port-forward svc/frontend 8080:80 &
+          sleep 5
+          # Submit returns as soon as the Job exists (QUEUED); the platform scheduler
+          # admits it on its next pass, so poll until it is RUNNING.
+          task=$(curl -sSf localhost:8080/api/v1/tasks -H 'content-type: application/json' \
+            -d '{"name":"smoke","gpus":4}')
+          echo "$task"
+          id=$(echo "$task" | jq -r .id)
+          for _ in $(seq 60); do
+            status=$(curl -sSf "localhost:8080/api/v1/tasks/$id" | jq -r .status)
+            echo "status=$status"
+            [ "$status" = RUNNING ] && break
+            sleep 1
+          done
+          [ "$status" = RUNNING ]
+          curl -sf localhost:8080/api/v1/nodes
+          curl -sf localhost:8080/ | grep -q '<div id="root">'
       - name: Dump cluster state on failure
         if: failure()
         run: |
           kubectl get nodes,pods,jobs -A -o wide
           kubectl get workloads,clusterqueues -A || true
           kubectl -n kueue-system logs deploy/kueue-controller-manager --tail=100 || true
+          kubectl -n miniai logs deploy/backend --tail=100 || true
 
   controller-go:
     name: GPUTask controller (Go, envtest)
@@ -95,3 +116,16 @@ jobs:
       - name: CRD and RBAC are regenerated from markers
         run: make manifests generate && git diff --exit-code
       - run: make test
+
+  compose-smoke:
+    name: docker compose up (simulated mode)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build --wait --wait-timeout 180
+      - run: |
+          curl -sf localhost:8080/api/v1/tasks -H 'content-type: application/json' \
+            -d '{"name":"smoke","gpus":4}' | grep -q '"node":"node-a"'
+          curl -sf localhost:8000/metrics | grep miniai_node_gpus_allocated
+      - if: failure()
+        run: docker compose logs

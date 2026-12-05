@@ -1,0 +1,15 @@
+# Platform drives the cluster it runs in: tasks become Jobs on the GPU nodes.
+# Stateless (Kubernetes is the database), so no volume is needed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+patches:
+- target: {kind: Deployment, name: backend}
+  patch: |-
+    - op: replace
+      path: /spec/template/spec/containers/0/env
+      value:
+      - {name: MINIAI_BACKEND, value: kubernetes}
+      - {name: MINIAI_K8S_MODE, value: platform}   # or: native | kueue
+      - {name: MINIAI_K8S_NAMESPACE, value: miniai}

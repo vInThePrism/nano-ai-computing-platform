@@ -1,0 +1,46 @@
+# Least privilege for the platform API in "kubernetes" backend mode.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: miniai-backend
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: miniai-backend
+rules:
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["get", "list", "watch", "create", "patch", "delete"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch", "patch"]       # patch: the simulator's "complete" annotation
+- apiGroups: ["kueue.x-k8s.io"]
+  resources: ["workloads"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: miniai-backend
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: miniai-backend}
+subjects:
+- {kind: ServiceAccount, name: miniai-backend}
+---
+# Nodes are cluster-scoped: read-only, to learn GPU capacity.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: miniai-node-reader
+rules:
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: miniai-node-reader
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: miniai-node-reader}
+subjects:
+- {kind: ServiceAccount, name: miniai-backend, namespace: miniai}

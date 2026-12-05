@@ -327,6 +327,13 @@ class KubernetesResourceManager:
                 if not suspended:
                     self._assumed.pop(jn, None)  # informer caught up
                 node = t.node or self._assumed.get(jn) or (selector if not suspended else None)
+                if not suspended and selector and selector not in next_free and not t.node:
+                    # Node failure: we pinned this Job to a node that is gone. Suspend
+                    # it; the Job controller deletes its pods and clears startTime, after
+                    # which the nodeSelector becomes mutable again and the task is
+                    # re-placed on the next pass (Kueue evicts the same way).
+                    self._requeue_from_lost_node(jn, selector)
+                    continue
                 t = copy.copy(t)
                 if node in next_free:
                     t.status, t.node = TaskStatus.RUNNING, node
@@ -339,6 +346,7 @@ class KubernetesResourceManager:
                 restored.append(t)
 
             sched = Scheduler(nodes, self._placement, self._queueing)
+            started_ok: list[Task] = []
             sched.restore(restored)
             started = sched.schedule()
             for t in started:
@@ -359,4 +367,9 @@ class KubernetesResourceManager:
                 job_name(t.id): f"platform scheduler: {t.reason}" for t in sched.queue() if t.reason
             }
             self._reserved = {u.name: u.reserved_for for u in sched.usage() if u.reserved_for}
-            return started
+            return started_ok
+
+    def _requeue_from_lost_node(self, job: str, node: str) -> None:
+        log.warning("node %s is gone; re-queueing %s", node, job)
+        self._assumed.pop(job, None)
+        self.batch.patch_namespaced_job(job, self.namespace, {"spec": {"suspend": True}})

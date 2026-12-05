@@ -1,0 +1,12 @@
+# Platform with its built-in scheduler; SQLite on a PersistentVolumeClaim.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+- pvc.yaml
+patches:
+- target: {kind: Deployment, name: backend}
+  patch: |-
+    - op: replace
+      path: /spec/template/spec/volumes/0
+      value: {name: data, persistentVolumeClaim: {claimName: miniai-data}}
