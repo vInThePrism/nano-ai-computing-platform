@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from typing import Protocol
 
 from miniai.core import Node, NodeUsage, Scheduler, Task
 from miniai.store import SqliteTaskRepository, TaskRepository
@@ -45,6 +46,10 @@ class SimulatedResourceManager:
     @property
     def scheduler(self) -> Scheduler:
         return self._sched
+
+    @property
+    def policy(self) -> tuple[str, str]:
+        return (self._sched.placement.name, self._sched.queueing.value)
 
     # ---- reads return copies so callers can't mutate scheduler state by accident
     def list_tasks(self) -> list[Task]:
@@ -139,6 +144,11 @@ class TransactionalResourceManager:
     def nodes(self) -> tuple[Node, ...]:
         return self._nodes
 
+    @property
+    def policy(self) -> tuple[str, str]:
+        s = self._factory()
+        return (s.placement.name, s.queueing.value)
+
     def _load(self) -> Scheduler:
         s = self._factory()
         s.restore(self._repo.load_all())
@@ -192,4 +202,23 @@ class TransactionalResourceManager:
             return changed
 
 
-ResourceManager = SimulatedResourceManager | TransactionalResourceManager
+class ResourceManager(Protocol):
+    """What the API layer needs from a backend (simulated or Kubernetes)."""
+
+    kind: str
+
+    @property
+    def nodes(self) -> tuple[Node, ...]: ...
+    @property
+    def policy(self) -> tuple[str, str]: ...
+    def list_tasks(self) -> list[Task]: ...
+    def get_task(self, task_id: str) -> Task: ...
+    def queue_positions(self) -> dict[str, int]: ...
+    def usage(self) -> list[NodeUsage]: ...
+    def submit(
+        self, name: str, gpus: int, priority: int = 0, duration_s: float | None = None
+    ) -> Task: ...
+    def complete(self, task_id: str) -> Task: ...
+    def cancel(self, task_id: str) -> Task: ...
+    def tick(self, now: float | None = None) -> list[Task]: ...
+    def close(self) -> None: ...

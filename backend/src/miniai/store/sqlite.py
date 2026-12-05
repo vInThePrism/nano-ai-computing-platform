@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     name        TEXT NOT NULL,
     gpus        INTEGER NOT NULL CHECK (gpus > 0),
     priority    INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL CHECK (status IN ('QUEUED','RUNNING','COMPLETED','CANCELED')),
+    status      TEXT NOT NULL
+                CHECK (status IN ('QUEUED','RUNNING','COMPLETED','CANCELED','FAILED')),
     node        TEXT,
     gpu_ids     TEXT NOT NULL DEFAULT '[]',
     created_at  REAL NOT NULL,

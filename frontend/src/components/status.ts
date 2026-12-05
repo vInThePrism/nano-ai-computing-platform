@@ -5,6 +5,7 @@ export const STATUS_COLOR: Record<TaskStatus, string> = {
   RUNNING: 'processing',
   COMPLETED: 'success',
   CANCELED: 'default',
+  FAILED: 'error',
 }
 
 export const STATUS_LABEL: Record<TaskStatus, string> = {
@@ -12,6 +13,7 @@ export const STATUS_LABEL: Record<TaskStatus, string> = {
   RUNNING: '运行中',
   COMPLETED: '已完成',
   CANCELED: '已取消',
+  FAILED: '失败',
 }
 
 /** Stable colour per task so the same task has the same colour in every GPU slot. */

@@ -6,6 +6,7 @@ license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.165.1",
+    "kubernetes>=37.0.3",
     "pydantic-settings>=2.16.4",
     "uvicorn[standard]>=0.55.0",
 ]
@@ -42,3 +43,14 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 [tool.mypy]
 strict = true
 files = ["src"]
+
+[[tool.mypy.overrides]]
+# The official client ships partial type hints; treat it as untyped.
+module = ["kubernetes", "kubernetes.*"]
+follow_untyped_imports = false
+ignore_missing_imports = true
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+module = ["miniai.k8s.*"]
+disallow_untyped_calls = false

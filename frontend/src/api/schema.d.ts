@@ -236,7 +236,7 @@ export interface components {
          * TaskStatus
          * @enum {string}
          */
-        TaskStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED";
+        TaskStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED" | "FAILED";
     };
     responses: never;
     parameters: never;

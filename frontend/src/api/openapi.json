@@ -784,7 +784,8 @@
           "QUEUED",
           "RUNNING",
           "COMPLETED",
-          "CANCELED"
+          "CANCELED",
+          "FAILED"
         ],
         "title": "TaskStatus"
       }
