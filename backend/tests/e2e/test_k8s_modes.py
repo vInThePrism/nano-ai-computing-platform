@@ -35,21 +35,31 @@ def _kueue_installed() -> bool:
 
 @pytest.fixture(params=["native", "platform", "kueue"])
 def rm(request: pytest.FixtureRequest) -> Iterator[object]:
-    from kubernetes import client
 
     from miniai.k8s import KubernetesResourceManager, QueueMode
     from miniai.k8s.manager import load_kube_config
 
     if request.param == "kueue" and not _kueue_installed():
         pytest.skip("Kueue not installed")
-    batch = client.BatchV1Api(load_kube_config())
-    batch.delete_collection_namespaced_job(
-        NS, label_selector="app.kubernetes.io/managed-by=miniai", propagation_policy="Background"
-    )
-    _eventually(lambda: not batch.list_namespaced_job(NS).items)
+    api = load_kube_config()
+    _delete_all_tasks(api)
     m = KubernetesResourceManager(QueueMode(request.param), namespace=NS)
     yield m
     m.close()
+    # Leave the cluster empty: later steps (e.g. CI's deploy smoke test) need free GPUs.
+    _delete_all_tasks(api)
+
+
+def _delete_all_tasks(api: object) -> None:
+    from kubernetes import client
+
+    batch, core = client.BatchV1Api(api), client.CoreV1Api(api)
+    selector = "app.kubernetes.io/managed-by=miniai"
+    batch.delete_collection_namespaced_job(
+        NS, label_selector=selector, propagation_policy="Background"
+    )
+    _eventually(lambda: not batch.list_namespaced_job(NS, label_selector=selector).items)
+    _eventually(lambda: not core.list_namespaced_pod(NS, label_selector=selector).items)
 
 
 def _eventually(pred: object, timeout: float = 30) -> None:
