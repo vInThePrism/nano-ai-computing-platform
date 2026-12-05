@@ -5,7 +5,7 @@ import type { Task, TaskStatus } from '../api/client'
 import { useTaskAction } from '../api/hooks'
 import { STATUS_COLOR, STATUS_LABEL, taskColor } from './status'
 
-const STATUSES: TaskStatus[] = ['QUEUED', 'RUNNING', 'COMPLETED', 'CANCELED']
+const STATUSES: TaskStatus[] = ['QUEUED', 'RUNNING', 'COMPLETED', 'CANCELED', 'FAILED']
 
 function fmt(ts: number | null | undefined) {
   return ts ? dayjs.unix(ts).format('HH:mm:ss') : '-'
@@ -90,10 +90,10 @@ export function TaskTable({ tasks, loading }: { tasks: Task[] | undefined; loadi
           </Button>
           <Popconfirm
             title={`取消任务 ${t.name}？`}
-            disabled={t.status === 'COMPLETED' || t.status === 'CANCELED'}
+            disabled={t.status !== 'QUEUED' && t.status !== 'RUNNING'}
             onConfirm={() => run(cancel, t, '取消')}
           >
-            <Button size="small" danger disabled={t.status === 'COMPLETED' || t.status === 'CANCELED'}>
+            <Button size="small" danger disabled={t.status !== 'QUEUED' && t.status !== 'RUNNING'}>
               取消
             </Button>
           </Popconfirm>
