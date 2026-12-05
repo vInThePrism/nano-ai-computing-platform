@@ -23,7 +23,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv python install 3.12
-      - run: cd backend && uv sync --locked
+      - run: cd backend && uv sync --locked --all-extras
       - run: make lint
       - run: make typecheck
       - run: make test
@@ -70,7 +70,7 @@ jobs:
           node_image: kindest/node:v1.35.0
       - run: deploy/cluster/up-kind.sh
       - uses: astral-sh/setup-uv@v6
-      - run: cd backend && uv sync --locked
+      - run: cd backend && uv sync --locked --all-extras
       - run: make e2e
       - name: Dump cluster state on failure
         if: failure()
@@ -78,3 +78,20 @@ jobs:
           kubectl get nodes,pods,jobs -A -o wide
           kubectl get workloads,clusterqueues -A || true
           kubectl -n kueue-system logs deploy/kueue-controller-manager --tail=100 || true
+
+  controller-go:
+    name: GPUTask controller (Go, envtest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: controllers/go-gputask
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controllers/go-gputask/go.mod
+          cache-dependency-path: controllers/go-gputask/go.sum
+      - run: go vet ./...
+      - name: CRD and RBAC are regenerated from markers
+        run: make manifests generate && git diff --exit-code
+      - run: make test

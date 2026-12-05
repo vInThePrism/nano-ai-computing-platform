@@ -11,6 +11,11 @@ dependencies = [
     "uvicorn[standard]>=0.55.0",
 ]
 
+[project.optional-dependencies]
+controller = [
+    "kopf>=1.45.2",
+]
+
 [dependency-groups]
 dev = [
   "pytest>=8.3",
@@ -49,6 +54,13 @@ files = ["src"]
 module = ["kubernetes", "kubernetes.*"]
 follow_untyped_imports = false
 ignore_missing_imports = true
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+# kopf type-checks handler signatures against full keyword protocols; handlers
+# that accept a subset of kwargs (the documented style) fail strict arg-type.
+module = ["miniai.controller.*"]
+disable_error_code = ["arg-type"]
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
