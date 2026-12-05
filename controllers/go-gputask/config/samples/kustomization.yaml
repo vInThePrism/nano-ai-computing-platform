@@ -1,0 +1,4 @@
+## Append samples of your project ##
+resources:
+- miniai_v1alpha1_gputask.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples
