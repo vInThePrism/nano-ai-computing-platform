@@ -18,3 +18,4 @@
 | [0004](0004-concurrency-and-persistence.md) | 并发与持久化：全局锁 + SQLite（默认），数据库事务模式（对比） | accepted |
 | [0005](0005-frontend.md) | 前端：React + Vite + antd + TanStack Query，OpenAPI 生成类型，轮询 | accepted |
 | [0006](0006-kubernetes-integration.md) | K8s 接入：任务即 Job，原生 / Kueue / 平台自调度三种实现，KWOK 模拟 GPU | accepted |
+| [0007](0007-gputask-controller.md) | GPUTask Controller：Go（kubebuilder）与 Python（kopf）两种实现 | accepted |
