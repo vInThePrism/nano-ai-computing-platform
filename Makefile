@@ -1,5 +1,5 @@
 # 统一入口：本地和 CI 跑完全相同的命令
-.PHONY: help lint fmt test typecheck check gen-api dev-backend dev-frontend
+.PHONY: help lint fmt test typecheck check gen-api dev-backend dev-frontend cluster-up cluster-up-lite cluster-down e2e
 
 help:  ## 列出可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -27,3 +27,15 @@ dev-backend:  ## 启动后端（http://localhost:8000，API 文档 /docs）
 
 dev-frontend:  ## 启动前端（http://localhost:5173）
 	cd frontend && npm install && npm run dev
+
+cluster-up:  ## kind + KWOK 假 GPU 节点 + Kueue（需要 Docker）
+	deploy/cluster/up-kind.sh
+
+cluster-up-lite:  ## 仅 KWOK 二进制控制面（不需要 Docker，不含 Kueue）
+	deploy/cluster/up-kwok.sh
+
+cluster-down:  ## 删除本地集群
+	deploy/cluster/down.sh
+
+e2e:  ## 在当前 kubectl 上下文的集群上跑三种 K8s 模式的端到端测试
+	cd backend && MINIAI_E2E=1 uv run pytest tests/e2e -v

@@ -1,0 +1,101 @@
+"""End-to-end: the six required scenarios against a real API server.
+
+Needs a cluster prepared by ``make cluster-up`` (KWOK fake GPU nodes node-a=4,
+node-b=2; Kueue optional). Skipped unless MINIAI_E2E=1. CI runs it on kind.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Iterator
+
+import pytest
+
+from miniai.core import InvalidRequestError, InvalidTransitionError, TaskStatus
+
+pytestmark = pytest.mark.skipif(os.environ.get("MINIAI_E2E") != "1", reason="set MINIAI_E2E=1")
+
+NS = os.environ.get("MINIAI_E2E_NAMESPACE", "miniai")
+
+
+def _kueue_installed() -> bool:
+    from kubernetes import client
+
+    from miniai.k8s.manager import load_kube_config
+
+    try:
+        client.ApiextensionsV1Api(load_kube_config()).read_custom_resource_definition(
+            "workloads.kueue.x-k8s.io"
+        )
+        return True
+    except Exception:
+        return False
+
+
+@pytest.fixture(params=["native", "platform", "kueue"])
+def rm(request: pytest.FixtureRequest) -> Iterator[object]:
+    from kubernetes import client
+
+    from miniai.k8s import KubernetesResourceManager, QueueMode
+    from miniai.k8s.manager import load_kube_config
+
+    if request.param == "kueue" and not _kueue_installed():
+        pytest.skip("Kueue not installed")
+    batch = client.BatchV1Api(load_kube_config())
+    batch.delete_collection_namespaced_job(
+        NS, label_selector="app.kubernetes.io/managed-by=miniai", propagation_policy="Background"
+    )
+    _eventually(lambda: not batch.list_namespaced_job(NS).items)
+    m = KubernetesResourceManager(QueueMode(request.param), namespace=NS)
+    yield m
+    m.close()
+
+
+def _eventually(pred: object, timeout: float = 30) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():  # type: ignore[operator]
+            return
+        time.sleep(0.2)
+    raise AssertionError("condition not met in time")
+
+
+def test_required_scenarios(rm: object) -> None:
+    from miniai.k8s import KubernetesResourceManager
+
+    assert isinstance(rm, KubernetesResourceManager)
+
+    def status(tid: str) -> tuple[TaskStatus, str | None]:
+        t = rm.get_task(tid)
+        return t.status, t.node
+
+    # 1. 4-GPU -> node-a
+    t1 = rm.submit("train-4", 4)
+    _eventually(lambda: status(t1.id) == (TaskStatus.RUNNING, "node-a"))
+    # 2. 2-GPU -> node-b
+    t2 = rm.submit("train-2", 2)
+    _eventually(lambda: status(t2.id) == (TaskStatus.RUNNING, "node-b"))
+    # 3. 1-GPU -> queued, with a reason explaining why
+    t3 = rm.submit("train-1", 1)
+    time.sleep(2)
+    assert rm.get_task(t3.id).status is TaskStatus.QUEUED
+    assert rm.get_task(t3.id).reason
+    # 4. complete t1 -> t3 is scheduled automatically onto node-a
+    rm.complete(t1.id)
+    _eventually(lambda: rm.get_task(t1.id).status is TaskStatus.COMPLETED)
+    _eventually(lambda: status(t3.id) == (TaskStatus.RUNNING, "node-a"))
+    # 5. repeating complete / cancel is rejected and frees nothing
+    before = {u.name: u.used for u in rm.usage()}
+    with pytest.raises(InvalidTransitionError):
+        rm.complete(t1.id)
+    with pytest.raises(InvalidTransitionError):
+        rm.cancel(t1.id)
+    assert {u.name: u.used for u in rm.usage()} == before == {"node-a": 1, "node-b": 2}
+    # cancel a running task releases its GPUs
+    rm.cancel(t2.id)
+    _eventually(lambda: {u.name: u.used for u in rm.usage()}["node-b"] == 0)
+    # 6. invalid requests
+    for gpus in (0, -1, 5):
+        with pytest.raises(InvalidRequestError):
+            rm.submit("bad", gpus)
