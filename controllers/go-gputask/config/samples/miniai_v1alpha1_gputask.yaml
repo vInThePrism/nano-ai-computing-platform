@@ -1,0 +1,22 @@
+# kubectl apply -f config/samples/   (namespace "miniai", created by make cluster-up)
+apiVersion: miniai.io/v1alpha1
+kind: GPUTask
+metadata:
+  labels:
+    app.kubernetes.io/name: gputask-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: llama-sft
+  namespace: miniai
+spec:
+  gpus: 4
+  priority: 10
+  durationSeconds: 120   # simulated by the KWOK stage; omit to run until done
+---
+apiVersion: miniai.io/v1alpha1
+kind: GPUTask
+metadata:
+  name: eval-kueue
+  namespace: miniai
+spec:
+  gpus: 1
+  queueName: gpu-queue   # admitted by Kueue (needs make cluster-up with Kueue)
