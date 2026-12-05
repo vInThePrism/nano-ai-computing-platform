@@ -1,5 +1,5 @@
 # 统一入口：本地和 CI 跑完全相同的命令
-.PHONY: help lint fmt test typecheck check gen-api dev-backend dev-frontend cluster-up cluster-up-lite cluster-down e2e
+.PHONY: help lint fmt test typecheck check gen-api dev-backend dev-frontend cluster-up cluster-up-lite cluster-down e2e images deploy-kind up
 
 help:  ## 列出可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -39,3 +39,16 @@ cluster-down:  ## 删除本地集群
 
 e2e:  ## 在当前 kubectl 上下文的集群上跑三种 K8s 模式的端到端测试
 	cd backend && MINIAI_E2E=1 uv run pytest tests/e2e -v
+
+up:  ## Docker Compose 一键启动模拟模式（http://localhost:8080）
+	docker compose up --build
+
+images:  ## 构建前后端镜像
+	docker build -t miniai-backend:local backend
+	docker build -t miniai-frontend:local frontend
+
+deploy-kind: images  ## 把平台本身部署进 kind 集群（kubernetes 后端 + platform 模式）
+	kind load docker-image miniai-backend:local miniai-frontend:local --name miniai
+	kubectl apply -k deploy/k8s/overlays/kubernetes
+	kubectl -n miniai rollout status deploy/backend deploy/frontend --timeout=180s
+	@echo "kubectl -n miniai port-forward svc/frontend 8080:80  ->  http://localhost:8080"
