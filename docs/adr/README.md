@@ -1,0 +1,15 @@
+# 架构决策记录（ADR）
+
+本目录记录项目里每一个"有取舍"的技术决定。格式采用开源社区通用的
+[MADR](https://adr.github.io/madr/)（Markdown Architectural Decision Records）模板。
+
+写法约定：
+
+- 一个决定一份文件，编号递增：`NNNN-短标题.md`；
+- 必须列出**至少两个**候选方案，并写清楚为什么选这个、放弃那个；
+- 决定被推翻时不删除旧文件，而是把状态改成 `superseded by ADR-XXXX`，保留演进历史；
+- 新 ADR 从 [`template.md`](template.md) 复制。
+
+| 编号 | 决定 | 状态 |
+|---|---|---|
+| [0001](0001-git-workflow.md) | Git 工作流：GitHub Flow + Conventional Commits + Merge Commit | accepted |

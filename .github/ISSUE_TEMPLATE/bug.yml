@@ -1,0 +1,15 @@
+name: 缺陷 / Bug
+description: 报告一个缺陷
+labels: [bug]
+body:
+  - type: textarea
+    id: repro
+    attributes: {label: 复现步骤}
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes: {label: 期望行为与实际行为}
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes: {label: 版本 / commit}
