@@ -1,0 +1,31 @@
+# One-command local run of the simulated platform (no Kubernetes needed):
+#   docker compose up --build      ->  http://localhost:8080
+services:
+  backend:
+    build: ./backend
+    image: miniai-backend:local
+    environment:
+      MINIAI_BACKEND: simulated
+      MINIAI_DB_PATH: /data/miniai.db
+    volumes:
+      - miniai-data:/data          # SQLite survives container restarts
+    ports:
+      - "8000:8000"                # API + Swagger UI at /docs, metrics at /metrics
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 5s
+      retries: 10
+
+  frontend:
+    build: ./frontend
+    image: miniai-frontend:local
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "8080:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  miniai-data:
