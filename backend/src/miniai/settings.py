@@ -36,6 +36,16 @@ class Settings(BaseSettings):
         default_factory=lambda: [NodeSpec(name="node-a", gpus=4), NodeSpec(name="node-b", gpus=2)]
     )
 
+    # ---- Kubernetes backend (MINIAI_BACKEND=kubernetes)
+    k8s_mode: Literal["native", "kueue", "platform"] = "platform"
+    """native: Job + kube-scheduler. kueue: Job in a Kueue LocalQueue.
+    platform: suspended Job admitted by this platform's own scheduler."""
+    k8s_namespace: str = "miniai"
+    k8s_image: str = "busybox:1.36"
+    k8s_local_queue: str = "gpu-queue"
+    k8s_simulate: bool = True
+    """Add KWOK tolerations so tasks run on the simulated GPU nodes."""
+
     executor_interval_s: float = 1.0
     """How often the simulated executor checks for tasks whose duration elapsed."""
 

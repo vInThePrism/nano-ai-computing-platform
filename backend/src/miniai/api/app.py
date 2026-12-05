@@ -39,6 +39,18 @@ PROBLEM_JSON = "application/problem+json"
 
 
 def build_resource_manager(settings: Settings) -> ResourceManager:
+    if settings.backend == "kubernetes":
+        from miniai.k8s import KubernetesResourceManager, QueueMode
+
+        return KubernetesResourceManager(
+            QueueMode(settings.k8s_mode),
+            namespace=settings.k8s_namespace,
+            image=settings.k8s_image,
+            local_queue=settings.k8s_local_queue,
+            simulate=settings.k8s_simulate,
+            placement=PLACEMENTS[settings.placement](),
+            queueing=settings.queueing,
+        )
     nodes = tuple(Node(n.name, n.gpus, n.gpu_model) for n in settings.nodes)
 
     def factory() -> Scheduler:
@@ -144,10 +156,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         counts = dict.fromkeys(TaskStatus, 0)
         for t in rm.list_tasks():
             counts[t.status] += 1
+        placement, queueing = rm.policy
         return ClusterSummary(
             backend=rm.kind,
-            placement=settings.placement,
-            queueing=settings.queueing.value,
+            placement=placement,
+            queueing=queueing,
             total_gpus=sum(u.capacity for u in usage),
             used_gpus=sum(u.used for u in usage),
             tasks_by_status=counts,
