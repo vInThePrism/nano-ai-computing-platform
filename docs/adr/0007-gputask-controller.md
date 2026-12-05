@@ -58,8 +58,12 @@ status:
 - Python 版：`backend/src/miniai/controller/gputask_kopf.py`。
 
 两个版本都写成**幂等的 reconcile**：确保 Job 存在，然后从头计算 status，状态没变就不写。
-kopf 本身是事件驱动的，但我们在每个事件处理函数里都调用同一个 `reconcile`，再加上 30 秒的定时 resync，
-在 kopf 上得到"水平触发"的效果。这是控制器正确性的关键：事件可能丢失或重复，而水平触发的控制器不依赖事件本身。
+kopf 本身是事件驱动的，但我们在每个事件处理函数里都调用同一个 `reconcile`，再加上 `on.resume`（控制器重启时对每个对象重新调和），
+在 kopf 上得到"水平触发"的效果。
+
+> 踩过的坑：最初给 kopf 版加了 `@kopf.timer` 做 30 秒定时 resync。kopf 为了能在删除时停掉定时器，会给**每个**对象加上 finalizer
+> `kopf.zalando.org/KopfFinalizerMarker`。控制器一旦停掉，`kubectl delete gputask` 就会永远卡住。实测发现后删掉了定时器，
+> 改为依赖 `on.resume` 和 Job/Pod 事件。controller-runtime 的 SyncPeriod 是在缓存层做的，不需要 finalizer，没有这个问题。这是控制器正确性的关键：事件可能丢失或重复，而水平触发的控制器不依赖事件本身。
 
 | 对比点 | Go / controller-runtime | Python / kopf |
 |---|---|---|

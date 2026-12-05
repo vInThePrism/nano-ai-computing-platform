@@ -190,7 +190,7 @@ def on_pod(namespace: str, labels: dict[str, str], **kw: Any) -> None:
     _owner_changed(namespace, labels)
 
 
-@kopf.timer(GROUP, VERSION, PLURAL, interval=30, idle=10)
-def resync(name: str, namespace: str, spec: kopf.Spec, body: kopf.Body, **_: Any) -> None:
-    """Periodic resync, like controller-runtime's SyncPeriod: heals missed events."""
-    reconcile(name, namespace, dict(spec), dict(body))
+# No @kopf.timer resync on purpose: kopf puts a finalizer on every object that has
+# a timer or daemon (so it can stop them on deletion). With the operator stopped,
+# `kubectl delete gputask` would then hang forever. Re-sync instead comes from
+# @kopf.on.resume (operator restart) and the Job/Pod event handlers above.
