@@ -15,3 +15,4 @@
 | [0001](0001-git-workflow.md) | Git 工作流：GitHub Flow + Conventional Commits + Merge Commit | accepted |
 | [0002](0002-backend-stack.md) | 后端技术栈：Python + uv + FastAPI，核心与 I/O 分层 | accepted |
 | [0003](0003-scheduling-policy.md) | 调度策略：Best Fit + BackfillReserve，可切换 | accepted |
+| [0004](0004-concurrency-and-persistence.md) | 并发与持久化：全局锁 + SQLite（默认），数据库事务模式（对比） | accepted |
