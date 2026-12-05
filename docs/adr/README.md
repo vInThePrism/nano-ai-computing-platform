@@ -19,3 +19,4 @@
 | [0005](0005-frontend.md) | 前端：React + Vite + antd + TanStack Query，OpenAPI 生成类型，轮询 | accepted |
 | [0006](0006-kubernetes-integration.md) | K8s 接入：任务即 Job，原生 / Kueue / 平台自调度三种实现，KWOK 模拟 GPU | accepted |
 | [0007](0007-gputask-controller.md) | GPUTask Controller：Go（kubebuilder）与 Python（kopf）两种实现 | accepted |
+| [0008](0008-deployment-and-operations.md) | 交付与运维：多阶段镜像、Compose、Kustomize、探针、Prometheus、节点故障自愈 | accepted |
