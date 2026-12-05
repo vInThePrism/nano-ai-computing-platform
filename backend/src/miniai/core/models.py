@@ -62,6 +62,8 @@ class Task:
     finished_at: float | None = None
     reason: str | None = None
     """Human readable reason for the current state (e.g. why it is queued)."""
+    duration_s: float | None = None
+    """Simulated run time. None means the task runs until completed manually."""
 
     @property
     def holds_gpus(self) -> bool:

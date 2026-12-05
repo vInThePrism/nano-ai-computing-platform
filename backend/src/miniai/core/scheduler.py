@@ -126,7 +126,14 @@ class Scheduler:
         }
 
     # ---------------------------------------------------------------- mutations
-    def submit(self, task_id: str, name: str, gpus: int, priority: int = 0) -> list[Task]:
+    def submit(
+        self,
+        task_id: str,
+        name: str,
+        gpus: int,
+        priority: int = 0,
+        duration_s: float | None = None,
+    ) -> list[Task]:
         """Add a task and run a scheduling pass. Returns every task that changed."""
         self.validate_request(name, gpus)
         if task_id in self._tasks:
@@ -139,6 +146,7 @@ class Scheduler:
             priority=priority,
             seq=self._seq,
             created_at=self._clock(),
+            duration_s=duration_s,
         )
         self._tasks[task.id] = task
         changed = self.schedule()
@@ -149,6 +157,17 @@ class Scheduler:
 
     def cancel(self, task_id: str) -> list[Task]:
         return self._finish(task_id, TaskStatus.CANCELED)
+
+    def due_for_completion(self, now: float) -> list[Task]:
+        """RUNNING tasks whose simulated duration has elapsed (simulated executor)."""
+        return [
+            t
+            for t in self.tasks()
+            if t.status is TaskStatus.RUNNING
+            and t.duration_s is not None
+            and t.started_at is not None
+            and t.started_at + t.duration_s <= now
+        ]
 
     def restore(self, tasks: Iterable[Task]) -> None:
         """Rebuild in-memory state from persisted tasks (e.g. after a restart).
@@ -199,7 +218,7 @@ class Scheduler:
             raise InvalidTransitionError(task, target)
         task.status = target
 
-    def _queue(self) -> list[Task]:
+    def queue(self) -> list[Task]:
         queued = [t for t in self._tasks.values() if t.status is TaskStatus.QUEUED]
         # Higher priority first, then submission order (FIFO).
         return sorted(queued, key=lambda t: (-t.priority, t.seq))
@@ -211,7 +230,7 @@ class Scheduler:
         reserved_node: str | None = None
         self._reservation = None
 
-        for task in self._queue():
+        for task in self.queue():
             candidates = [n for n in self.nodes if n.name != reserved_node]
             free = {n.name: len(free_ids[n.name]) for n in candidates}
             node = self.placement.choose(task.gpus, candidates, free)
