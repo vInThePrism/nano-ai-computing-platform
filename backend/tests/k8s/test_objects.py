@@ -49,7 +49,15 @@ def test_kueue_job_has_queue_label_and_tas_annotation() -> None:
 
 def test_real_cluster_jobs_have_no_kwok_toleration() -> None:
     job = build_job(SPEC, QueueMode.NATIVE, "miniai", simulate=False)
-    assert "tolerations" not in job["spec"]["template"]["spec"]
+    keys = {t["key"] for t in job["spec"]["template"]["spec"]["tolerations"]}
+    assert "kwok.x-k8s.io/node" not in keys
+
+
+def test_node_disruption_does_not_fail_the_task() -> None:
+    job = build_job(SPEC, QueueMode.NATIVE, "miniai")
+    rule = job["spec"]["podFailurePolicy"]["rules"][0]
+    assert rule == {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}
+    assert job["spec"]["template"]["spec"]["restartPolicy"] == "Never"  # required by the policy
 
 
 # ---------------------------------------------------------------- status mapping

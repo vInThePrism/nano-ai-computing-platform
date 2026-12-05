@@ -108,3 +108,15 @@ def test_filter_by_status_and_cluster_summary(client: TestClient) -> None:
 def test_health_probes(client: TestClient) -> None:
     assert client.get("/healthz").json() == {"status": "ok"}
     assert client.get("/readyz").json() == {"status": "ready"}
+
+
+def test_prometheus_metrics(client: TestClient) -> None:
+    submit(client, "a", 4)
+    submit(client, "b", 4)
+    client.get("/api/v1/tasks")
+    body = client.get("/metrics").text
+    assert 'miniai_node_gpus{gpu_model="generic",node="node-a"} 4.0' in body
+    assert 'miniai_node_gpus_allocated{node="node-a"} 4.0' in body
+    assert 'miniai_tasks{status="QUEUED"} 1.0' in body
+    assert 'miniai_node_reserved{node="node-a"} 1.0' in body
+    assert "http_requests_total" in body  # from prometheus-fastapi-instrumentator

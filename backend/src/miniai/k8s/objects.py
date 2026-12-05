@@ -94,11 +94,21 @@ def build_job(
             }
         ],
     }
+    # Evict from a NotReady/unreachable node after 30s instead of the default 300s.
+    pod_spec["tolerations"] = [
+        {
+            "key": f"node.kubernetes.io/{t}",
+            "operator": "Exists",
+            "effect": "NoExecute",
+            "tolerationSeconds": 30,
+        }
+        for t in ("not-ready", "unreachable")
+    ]
     if simulate:
         # Fake KWOK nodes carry this taint so real workloads never land on them.
-        pod_spec["tolerations"] = [
+        pod_spec["tolerations"].append(
             {"key": "kwok.x-k8s.io/node", "operator": "Exists", "effect": "NoSchedule"}
-        ]
+        )
 
     return {
         "apiVersion": "batch/v1",
@@ -117,6 +127,13 @@ def build_job(
             # Queue modes hold the Job back until admitted. Native lets it go now.
             "suspend": mode is not QueueMode.NATIVE,
             "backoffLimit": 0,
+            # Node failure recovery: a pod killed because its node died/was drained
+            # gets condition DisruptionTarget. Ignore => not counted against
+            # backoffLimit, the Job controller just creates a replacement pod.
+            # Genuine application failures (exit != 0) still fail the task.
+            "podFailurePolicy": {
+                "rules": [{"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}]
+            },
             "ttlSecondsAfterFinished": 86_400,
             "template": {
                 "metadata": {"labels": labels, "annotations": pod_annotations},
