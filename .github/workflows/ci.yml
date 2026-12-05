@@ -27,3 +27,33 @@ jobs:
       - run: make lint
       - run: make typecheck
       - run: make test
+
+  frontend:
+    name: frontend (lint, typecheck, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  api-contract:
+    name: OpenAPI types are up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: make gen-api
+      - name: Fail if generated files changed
+        run: git diff --exit-code frontend/src/api/
