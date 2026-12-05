@@ -4,7 +4,11 @@ version = "0.1.0"
 description = "Nano AI Computing Platform - GPU task scheduling backend"
 license = "Apache-2.0"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "fastapi>=0.165.1",
+    "pydantic-settings>=2.16.4",
+    "uvicorn[standard]>=0.55.0",
+]
 
 [dependency-groups]
 dev = [
@@ -13,6 +17,7 @@ dev = [
   "hypothesis>=6.120",
   "ruff>=0.8",
   "mypy>=1.13",
+  "httpx>=0.29.0",
 ]
 
 [build-system]
