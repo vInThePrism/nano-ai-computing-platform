@@ -1,0 +1,59 @@
+# Kueue objects for the platform's "kueue" mode (MINIAI_K8S_MODE=kueue).
+#
+#   Topology        -> what "one node" means for Topology-Aware Scheduling (TAS)
+#   ResourceFlavor  -> a class of nodes (here: the A100 nodes), bound to the topology
+#   ClusterQueue    -> the GPU quota (6 = 4 + 2) and the queueing strategy
+#   LocalQueue      -> the namespaced queue that Jobs point at via
+#                      label kueue.x-k8s.io/queue-name: gpu-queue
+#
+# Why TAS: ClusterQueue quota is cluster-wide. With 1 free GPU on node-a and 1 on
+# node-b, a 2-GPU Job fits the *quota* but no single node, and its Pod would sit
+# Pending after admission. The Job template annotation
+#   kueue.x-k8s.io/podset-required-topology: kubernetes.io/hostname
+# makes Kueue admit only when one host has room - the same "no cross-node split"
+# rule as the simulated scheduler.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Topology
+metadata:
+  name: hostname
+spec:
+  levels:
+  - nodeLabel: kubernetes.io/hostname
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: a100
+spec:
+  nodeLabels:
+    nvidia.com/gpu.product: NVIDIA-A100-SXM4-80GB
+  topologyName: hostname
+  tolerations:
+  - key: kwok.x-k8s.io/node
+    operator: Exists
+    effect: NoSchedule
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: gpu-cluster-queue
+spec:
+  namespaceSelector: {}
+  # BestEffortFIFO = backfill (a blocked head does not block smaller jobs).
+  # StrictFIFO     = strict order, head-of-line blocking. Same trade-off as ADR-0003.
+  queueingStrategy: BestEffortFIFO
+  resourceGroups:
+  - coveredResources: ["nvidia.com/gpu"]
+    flavors:
+    - name: a100
+      resources:
+      - name: nvidia.com/gpu
+        nominalQuota: 6
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: gpu-queue
+  namespace: miniai
+spec:
+  clusterQueue: gpu-cluster-queue
