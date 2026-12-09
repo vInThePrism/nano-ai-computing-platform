@@ -80,6 +80,8 @@ jobs:
       - run: cd backend && uv sync --locked --all-extras
       - name: e2e (3 queue modes) + lab scenarios (gang, cohort, preemption, TAS, DRA, GPU fault)
         run: make e2e
+      - name: Tenant NetworkPolicy, real packets on kindnet (same tenant OK, other tenant BLOCKED)
+        run: deploy/cluster/network/verify.sh
       - name: Generated SDK + miniai CLI against the live API
         run: sdk/python/miniai-cli/smoke.sh
       - name: Deploy the platform itself into the cluster and drive it through its API
@@ -113,6 +115,7 @@ jobs:
           tail -50 ~/.cache/miniai-kuberay/kuberay.log || true
           tail -100 ~/.cache/miniai-scheduler/scheduler.log || true
           kubectl get resourceclaims -A -o wide || true
+          kubectl get networkpolicies,runtimeclasses -A || true
           cat /tmp/miniai-cli-smoke.log || true
           kubectl -n kueue-system logs deploy/kueue-controller-manager --tail=100 || true
           kubectl -n miniai logs deploy/backend --tail=100 || true
