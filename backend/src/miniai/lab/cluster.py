@@ -270,6 +270,12 @@ class Lab:
         items: list[dict[str, Any]] = json.loads(resp.data)["items"]
         return items
 
+    @staticmethod
+    def _items_one(fn: Callable[..., Any], *args: object, **kwargs: object) -> dict[str, Any]:
+        resp = fn(*args, _preload_content=False, **kwargs)
+        obj: dict[str, Any] = json.loads(resp.data)
+        return obj
+
     def _jobs(self) -> list[dict[str, Any]]:
         out = []
         for t in TENANTS:

@@ -17,6 +17,18 @@ from miniai.core import LowestIndex, TopologyAware
 from miniai.k8s.workloads import Admission, Topology, TrainingJob
 
 from .cluster import Lab, Snapshot, check
+from .observability import (
+    HEALTH_TAINT as HEALTH_TAINT_KEY,
+)
+from .observability import (
+    FakeDcgm,
+    GpuHealthController,
+    assignments,
+    clear_faults,
+    diagnose,
+    inject_xid,
+    timeline,
+)
 from .sim import simulate
 
 
@@ -408,6 +420,90 @@ def dra(lab: Lab, n: Narrator) -> None:
     )
 
 
+# ================================================ line 3: observability / RCA
+@scenario(
+    "gpu-fault",
+    3,
+    "硬件故障到作业的证据链：XID 79 → 污点驱逐 → rank 重建 → 根因报告",
+    "训练突然变慢或挂了，你怎么在几分钟内定位到是哪张卡？",
+)
+def gpu_fault(lab: Lab, n: Narrator) -> None:
+    n.step("quant 提交 2x8 训练作业。统一身份模型把每张卡挂到 租户→作业→rank→节点→GPU UUID 上。")
+    lab.submit(TrainingJob("pretrain", Q, replicas=2, gpus_per_replica=8))
+    lab.wait_snapshot(lambda s: s["pretrain"].fully_running, "running")
+    mine = [a for a in assignments(lab) if a.job == "pretrain"]
+    bad = mine[3]
+    rows = [f"  {a.tenant} -> {a.job} -> {a.pod} -> {a.node} -> {a.uuid}" for a in mine[:2]]
+    dcgm = [
+        line
+        for line in FakeDcgm(lab).render().splitlines()
+        if "DCGM_FI_DEV_GPU_UTIL" in line and f'pod="{bad.pod}"' in line
+    ][:2]
+    n.show("\n".join([*rows, "  ...", "dcgm-exporter (same labels):", *("  " + x for x in dcgm)]))
+
+    n.step(f"故障注入：{bad.node} 的 GPU {bad.index} 报 XID 79（GPU 从 PCIe 总线上掉了）。")
+    inject_xid(lab, bad.node, bad.index, 79)
+    xid_line = next(
+        line
+        for line in FakeDcgm(lab).render().splitlines()
+        if "DCGM_FI_DEV_XID_ERRORS" in line and f'UUID="{bad.uuid}"' in line
+    )
+    n.show("  " + xid_line)
+    n.step(
+        "GPU 健康控制器（相当于 NVIDIA GPU health check / node-problem-detector）发现致命 XID，给节点打 NoExecute 污点。"
+    )
+    check(GpuHealthController(lab).reconcile() == [bad.node], "controller taints the bad node")
+    s = lab.wait_snapshot(
+        lambda s: s["pretrain"].fully_running and bad.node not in s["pretrain"].nodes,
+        "the rank on the bad node is rebuilt elsewhere",
+        timeout=90,
+    )
+    n.show(s)
+    n.point(
+        "污点触发驱逐，Pod 带 DisruptionTarget 退出，podFailurePolicy 忽略它，Job 在健康节点上重建这个 rank，不算业务失败。"
+    )
+
+    n.step("根因报告：把控制面事实和硬件事实按身份模型串起来。")
+    d = diagnose(lab, Q, "pretrain")
+    n.show(d.text())
+    check(d.mentions("XID 79"), "report names the XID")
+    check(d.mentions(bad.uuid), "report names the GPU UUID")
+    check(d.mentions("TaintManagerEviction"), "report shows the eviction")
+    check(d.mentions(HEALTH_TAINT_KEY), "report shows the taint")
+    check(d.root_cause is not None and bad.uuid in d.root_cause, "root cause points at the GPU")
+    n.point(
+        "一条证据链：哪个租户的哪个作业、哪个 rank、在哪台机器的哪张卡、什么 XID、控制面做了什么。和 Nsight 归因一个思路：消灭黑盒。"
+    )
+
+
+@scenario(
+    "why-queued",
+    3,
+    "排队可解释：为什么在等、被谁抢占、每段等了多久",
+    "研究员问“我的任务为什么还没跑”，平台怎么回答？",
+)
+def why_queued(lab: Lab, n: Narrator) -> None:
+    n.step("research 借满整个 cohort 跑 4 个低优先级实验；quant 来要回保底配额。")
+    for i in range(4):
+        lab.submit(TrainingJob(f"exp-{i}", R, replicas=1, gpus_per_replica=8, priority="low"))
+    lab.wait_snapshot(lambda s: s.tenant_gpus(R) == 32, "research borrows")
+    lab.submit(TrainingJob("alpha-sweep", Q, replicas=2, gpus_per_replica=8))
+    s = lab.wait_snapshot(lambda s: s["alpha-sweep"].fully_running, "quant reclaims")
+    victim = next(j.name for j in s.jobs.values() if j.preempted)
+    n.step(f"研究员问：{victim} 为什么不跑了？")
+    d = diagnose(lab, R, victim)
+    n.show(d.text())
+    check(d.root_cause == "preempted by quant/alpha-sweep", "report names the preemptor")
+    n.point(
+        "Kueue 的 Preempted 条件里只有 Workload UID，平台把它解析回作业名：被 quant/alpha-sweep 按保底配额收回。"
+    )
+
+    spans = timeline(lab, Q, "alpha-sweep")
+    n.show("\n".join(f"  {name:<45} {a:6.1f}s -> {b:6.1f}s" for name, a, b in spans))
+    check(spans and spans[0][0].startswith("queued"), "timeline has the queueing span")
+    n.point("同样的时间点就是 trace 的 span：排队等待、准入到全部 rank 起来，各花了多久。")
+
+
 # ------------------------------------------------------------------- helpers
 def run(name: str, lab: Lab | None, narrator: Narrator | None = None) -> None:
     sc = REGISTRY[name]
@@ -417,7 +513,9 @@ def run(name: str, lab: Lab | None, narrator: Narrator | None = None) -> None:
     if lab is None:
         raise ValueError(f"scenario {name} needs a cluster")
     lab.reset()
+    clear_faults(lab)
     try:
         sc.run(lab, narrator or Silent())
     finally:
         lab.reset()
+        clear_faults(lab)
