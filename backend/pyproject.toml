@@ -49,7 +49,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 # The lab narrates in Chinese for the demo; full-width punctuation is intended.
-"src/miniai/lab/*" = ["RUF001"]
+"src/miniai/lab/*" = ["RUF001", "E501"]
 
 [tool.mypy]
 strict = true

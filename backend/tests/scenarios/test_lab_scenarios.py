@@ -13,7 +13,7 @@ import pytest
 
 from miniai.lab import REGISTRY
 
-pytestmark = pytest.mark.skipif(os.environ.get("MINIAI_E2E") != "1", reason="set MINIAI_E2E=1")
+E2E = os.environ.get("MINIAI_E2E") == "1"
 
 
 @pytest.fixture(scope="module")
@@ -26,9 +26,17 @@ def lab() -> object:
     return lab
 
 
-@pytest.mark.parametrize("name", list(REGISTRY))
-def test_scenario(lab: object, name: str) -> None:
+@pytest.mark.parametrize("name", [n for n, s in REGISTRY.items() if s.cluster])
+@pytest.mark.skipif(not E2E, reason="set MINIAI_E2E=1")
+def test_cluster_scenario(lab: object, name: str) -> None:
     from miniai.lab import Lab, run
 
     assert isinstance(lab, Lab)
     run(name, lab)
+
+
+@pytest.mark.parametrize("name", [n for n, s in REGISTRY.items() if not s.cluster])
+def test_offline_scenario(name: str) -> None:
+    from miniai.lab import run
+
+    run(name, None)

@@ -30,6 +30,8 @@ from miniai.k8s.workloads import (
 )
 
 KUEUE = ("kueue.x-k8s.io", "v1beta2")
+DRA = ("resource.k8s.io", "v1")
+TEMP = "miniai.io/lab-temp=true"
 TENANTS = ("research", "quant")
 SELECTOR = f"{L_MANAGED}={MANAGER},{L_KIND}=training"
 
@@ -41,6 +43,15 @@ class ScenarioFailed(AssertionError):
 def check(cond: object, message: str) -> None:
     if not cond:
         raise ScenarioFailed(message)
+
+
+@dataclass(frozen=True, order=True)
+class Allocation:
+    request: str
+    driver: str
+    pool: str
+    """For node-local devices the pool is the node name."""
+    device: str
 
 
 @dataclass
@@ -63,7 +74,9 @@ class JobView:
     """Reason of the latest Kueue preemption (InClusterQueue / InCohortReclamation...)."""
     evictions: int = 0
     finished: bool = False
+    succeeded: int = 0
     queue_message: str | None = None
+    """Why it is not running: Kueue's reason (queued) or kube-scheduler's (pending)."""
 
     @property
     def gpus_held(self) -> int:
@@ -76,11 +89,11 @@ class JobView:
     @property
     def partial(self) -> bool:
         """Some ranks hold GPUs, others cannot start: NCCL hangs, GPUs burn."""
-        return 0 < self.running < self.replicas and not self.finished
+        return 0 < self.running < self.replicas and not self.finished and not self.succeeded
 
     @property
     def state(self) -> str:
-        if self.finished:
+        if self.finished or (self.replicas and self.succeeded >= self.replicas):
             return "Finished"
         if self.fully_running:
             return "Running"
@@ -96,6 +109,8 @@ class Snapshot:
     jobs: dict[str, JobView]
     node_free: dict[str, int]
     node_rack: dict[str, str]
+    show_free: bool = True
+    """False when GPUs are claimed through DRA (the count view would be wrong)."""
 
     def __getitem__(self, name: str) -> JobView:
         return self.jobs[name]
@@ -110,18 +125,20 @@ class Snapshot:
 
     def table(self) -> str:
         rows = [("JOB", "TENANT", "PRIO", "SHAPE", "STATE", "RUN/ALL", "RACKS", "NOTE")]
+        why: list[str] = []
         for j in sorted(self.jobs.values(), key=lambda j: j.name):
             note = ""
             if j.preempted:
                 note = f"preempted ({j.preempted})"
             elif j.state in ("Queued", "Pending") and j.queue_message:
-                note = j.queue_message[:60]
+                note = "see below"
+                why.append(f"  why {j.name}: {j.queue_message}")
             rows.append(
                 (
                     j.name,
                     j.tenant,
                     j.priority or "-",
-                    f"{j.replicas}x{j.gpus_per_replica}",
+                    f"{j.replicas}x{j.gpus_per_replica or 'DRA'}",
                     j.state,
                     f"{j.running}/{j.replicas}",
                     ",".join(sorted(set(j.racks))) or "-",
@@ -131,8 +148,11 @@ class Snapshot:
         widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
         lines = ["  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)) for r in rows]
         free = "  ".join(f"{n}:{f}" for n, f in sorted(self.node_free.items()))
-        lines.append(f"free GPUs per node: {free}   wasted by partial gangs: {self.wasted_gpus}")
-        return "\n".join(lines)
+        if self.show_free:
+            lines.append(
+                f"free GPUs per node: {free}   wasted by partial gangs: {self.wasted_gpus}"
+            )
+        return "\n".join(lines + why)
 
 
 class Lab:
@@ -161,6 +181,64 @@ class Lab:
         self.wait_for(
             lambda: not self._pods() and not self._jobs(), "lab is empty", timeout=timeout
         )
+        for t in TENANTS:
+            self.custom.delete_collection_namespaced_custom_object(
+                *DRA, f"team-{t}", "resourceclaimtemplates", label_selector=TEMP
+            )
+
+    # ------------------------------------------------------------------ DRA
+    def claim_template(self, tenant: str, name: str, requests: list[dict[str, Any]]) -> None:
+        """A throw-away ResourceClaimTemplate (removed by reset)."""
+        body = {
+            "apiVersion": "resource.k8s.io/v1",
+            "kind": "ResourceClaimTemplate",
+            "metadata": {"name": name, "labels": {TEMP.split("=")[0]: "true"}},
+            "spec": {"spec": {"devices": {"requests": requests}}},
+        }
+        self.custom.create_namespaced_custom_object(
+            *DRA, f"team-{tenant}", "resourceclaimtemplates", body
+        )
+
+    def allocations(self, tenant: str, job: str) -> list[Allocation]:
+        """Devices kube-scheduler allocated to the claims of a job's pods."""
+        pods = {p["metadata"]["name"] for p in self._pods(f"{L_JOB}={job}", tenant)}
+        out = []
+        for c in self._items(
+            self.custom.list_namespaced_custom_object, *DRA, f"team-{tenant}", "resourceclaims"
+        ):
+            owners = {o["name"] for o in c["metadata"].get("ownerReferences") or []}
+            if not owners & pods:
+                continue
+            alloc = (c.get("status") or {}).get("allocation") or {}
+            for r in (alloc.get("devices") or {}).get("results") or []:
+                out.append(Allocation(r["request"], r["driver"], r["pool"], r["device"]))
+        return sorted(out)
+
+    def dra_free(self) -> dict[str, list[str]]:
+        """node -> unallocated GPU devices, from ResourceSlices minus all claims."""
+        taken = set()
+        for t in TENANTS:
+            for c in self._items(
+                self.custom.list_namespaced_custom_object, *DRA, f"team-{t}", "resourceclaims"
+            ):
+                alloc = (c.get("status") or {}).get("allocation") or {}
+                for r in (alloc.get("devices") or {}).get("results") or []:
+                    taken.add((r["pool"], r["device"]))
+        free: dict[str, list[str]] = {}
+        for driver, pool, dev in sorted(self.device_attributes()):
+            if driver == "gpu.miniai.io" and (pool, dev) not in taken:
+                free.setdefault(pool, []).append(dev)
+        return free
+
+    def device_attributes(self) -> dict[tuple[str, str, str], dict[str, Any]]:
+        """(driver, pool, device) -> attribute values, from the ResourceSlices."""
+        out: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for sl in self._items(self.custom.list_cluster_custom_object, *DRA, "resourceslices"):
+            spec = sl["spec"]
+            for d in spec.get("devices") or []:
+                attrs = {k: next(iter(v.values())) for k, v in d.get("attributes", {}).items()}
+                out[(spec["driver"], spec["pool"]["name"], d["name"])] = attrs
+        return out
 
     def submit(self, job: TrainingJob, admission: Admission = Admission.KUEUE) -> None:
         body = build_training_job(job, admission)
@@ -254,7 +332,10 @@ class Lab:
                 continue
             phase = p.get("status", {}).get("phase")
             node = p["spec"].get("nodeName")
-            if phase in ("Succeeded", "Failed"):
+            if phase == "Succeeded":
+                pv.succeeded += 1
+                continue
+            if phase == "Failed":
                 continue
             if node and phase == "Running":
                 pv.running += 1
@@ -263,6 +344,9 @@ class Lab:
                 used[node] = used.get(node, 0) + pv.gpus_per_replica
             else:
                 pv.pending += 1
+                for c in p.get("status", {}).get("conditions") or []:
+                    if c["type"] == "PodScheduled" and c.get("message") and not pv.queue_message:
+                        pv.queue_message = c["message"]
         free = {n: cap[n] - used.get(n, 0) for n in cap}
         return Snapshot(jobs, free, rack)
 

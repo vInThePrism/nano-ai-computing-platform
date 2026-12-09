@@ -10,17 +10,19 @@ the live cluster state, and the point it makes.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Any, Protocol
 
-from miniai.k8s.workloads import Admission, TrainingJob
+from miniai.core import LowestIndex, TopologyAware
+from miniai.k8s.workloads import Admission, Topology, TrainingJob
 
 from .cluster import Lab, Snapshot, check
+from .sim import simulate
 
 
 class Narrator(Protocol):
     def step(self, text: str) -> None: ...
-    def show(self, snap: Snapshot) -> None: ...
+    def show(self, snap: Snapshot | str) -> None: ...
     def point(self, text: str) -> None: ...
 
 
@@ -28,7 +30,7 @@ class Silent:
     def step(self, text: str) -> None:
         pass
 
-    def show(self, snap: Snapshot) -> None:
+    def show(self, snap: Snapshot | str) -> None:
         pass
 
     def point(self, text: str) -> None:
@@ -41,18 +43,22 @@ class Scenario:
     line: int
     title: str
     question: str
-    run: Callable[[Lab, Narrator], None]
-    needs: tuple[str, ...] = field(default=())
+    run: Callable[[Lab | None, Narrator], None]
+    cluster: bool = True
+    """False: pure in-process experiment, runs without a cluster."""
 
 
 REGISTRY: dict[str, Scenario] = {}
 
 
+Fn = Callable[[Any, Narrator], None]
+
+
 def scenario(
-    name: str, line: int, title: str, question: str, needs: tuple[str, ...] = ()
-) -> Callable[[Callable[[Lab, Narrator], None]], Callable[[Lab, Narrator], None]]:
-    def deco(fn: Callable[[Lab, Narrator], None]) -> Callable[[Lab, Narrator], None]:
-        REGISTRY[name] = Scenario(name, line, title, question, fn, needs)
+    name: str, line: int, title: str, question: str, cluster: bool = True
+) -> Callable[[Fn], Fn]:
+    def deco(fn: Fn) -> Fn:
+        REGISTRY[name] = Scenario(name, line, title, question, fn, cluster)
         return fn
 
     return deco
@@ -216,10 +222,202 @@ def native_preemption(lab: Lab, n: Narrator) -> None:
     )
 
 
+# ======================================================== line 2: topology
+@scenario(
+    "topology",
+    2,
+    "拓扑感知准入：分布式作业必须收拢在同一机柜",
+    "跨机柜通信很贵，调度器怎么保证一个作业的 worker 在同一个机柜？",
+)
+def topology(lab: Lab, n: Narrator) -> None:
+    n.step("制造碎片：rack-1 和 rack-2 各有一台机器被单卡作业占满，两个机柜各剩一台空闲。")
+    lab.submit(TrainingJob("busy-r1", R, replicas=1, gpus_per_replica=8, node_name="h800-r1-n1"))
+    lab.submit(TrainingJob("busy-r2", R, replicas=1, gpus_per_replica=8, node_name="h800-r2-n1"))
+    lab.wait_snapshot(
+        lambda s: s["busy-r1"].fully_running and s["busy-r2"].fully_running, "fragmented"
+    )
+
+    n.step("先提交 2x8 的作业，只声明 preferred（尽量同机柜）。")
+    lab.submit(TrainingJob("tp-preferred", Q, 2, 8, topology=Topology.preferred("rack")))
+    s = lab.wait_snapshot(lambda s: s["tp-preferred"].fully_running, "preferred admitted")
+    n.show(s)
+    check(len(set(s["tp-preferred"].racks)) == 2, "preferred falls back to spanning racks")
+    n.point("preferred 是尽力而为：凑不齐同机柜就跨机柜放，作业能跑但 AllReduce 要走机柜间链路。")
+
+    lab.complete("tp-preferred", Q)
+    n.step("同样的作业改成 required（必须同机柜）再提交一次。")
+    lab.submit(TrainingJob("tp-required", Q, 2, 8, topology=Topology.required("rack")))
+    s = lab.wait_snapshot(
+        lambda s: (
+            s["tp-required"].state == "Queued"
+            and "topology" in (s["tp-required"].queue_message or "")
+        ),
+        "required waits for a whole rack",
+    )
+    n.show(s)
+    check(s["tp-required"].running == 0, "required gang must not start across racks")
+    n.point(
+        "总配额和总空闲卡都够（16 卡），但没有一个机柜能放下两个 worker，Kueue 拒绝准入并给出原因。"
+    )
+
+    n.step("rack-2 上的单卡作业结束。")
+    lab.complete("busy-r2", R)
+    s = lab.wait_snapshot(lambda s: s["tp-required"].fully_running, "required admitted")
+    n.show(s)
+    check(set(s["tp-required"].racks) == {"rack-2"}, "both workers land in rack-2")
+    n.point(
+        "两个 worker 都落在 rack-2。Kueue TAS 在准入时就按 block/rack/host 选好域，"
+        "再把 nodeSelector 注入 Pod，kube-scheduler 只在域内选机器。"
+    )
+
+
+@scenario(
+    "nvlink",
+    2,
+    "机内选卡：同样是 2 张卡，NVLink 对和跨 CPU socket 差一个数量级",
+    "nvidia.com/gpu: 2 只是个数字，调度器怎么知道该给哪两张？",
+    cluster=False,
+)
+def nvlink(_: None, n: Narrator) -> None:
+    n.step("回放同一份负载（400 个 1/2/4 卡作业，4 台机器），只换选卡算法，统计作业实际拿到的卡。")
+    rows = []
+    for topo in ("pcie-bridged-8", "hgx-8"):
+        naive = simulate(LowestIndex(), topology=topo)
+        smart = simulate(TopologyAware(), topology=topo)
+        rows += [f"[{topo}]", "  " + naive.row(), "  " + smart.row()]
+        if topo == "pcie-bridged-8":
+            check(smart.nvlink_ok > naive.nvlink_ok, "topology-aware gets more NVLink pairs")
+            check(smart.cross_numa < naive.cross_numa, "and crosses sockets less")
+            gain = (naive, smart)
+    n.show("\n".join(rows))
+    naive, smart = gain
+    n.point(
+        f"PCIe+NVLink 桥接机型：2 卡作业拿到 NVLink 对的比例 {naive.nvlink_ok:.0%} → "
+        f"{smart.nvlink_ok:.0%}，跨 CPU socket 的多卡作业 {naive.cross_numa:.0%} → "
+        f"{smart.cross_numa:.0%}。HGX 全 NVSwitch 机型上卡间都是 NVLink，差别只剩 NUMA 和网卡亲和。"
+    )
+    n.point(
+        "这件事在 K8s 里发生在 Pod 已经绑定到节点之后（kubelet 调 device plugin 的 "
+        "GetPreferredAllocation），节点选错了它救不回来，所以下一步是 DRA：让调度器选节点时就看到每张卡。"
+    )
+
+
+@scenario(
+    "dra",
+    2,
+    "DRA：GPU 和 RDMA 网卡必须挂在同一个 PCIe Root 下",
+    "为什么说 Device Plugin + Topology Manager 是亡羊补牢，DRA 好在哪？",
+)
+def dra(lab: Lab, n: Narrator) -> None:
+    n.step(
+        "每台机器通过 ResourceSlice 上报 8 张 GPU + 8 张 RDMA 网卡及其 PCIe Root。先占掉一部分卡制造碎片："
+    )
+    gpu = "gpu.miniai.io"
+    for node, count, expr in (
+        ("h800-r1-n1", 4, f'device.attributes["{gpu}"].index % 2 == 0'),
+        ("h800-r1-n2", 8, "true"),
+        ("h800-r2-n1", 8, "true"),
+        ("h800-r2-n2", 6, f'device.attributes["{gpu}"].index < 6'),
+    ):
+        name = f"hold-{node[5:]}"
+        lab.claim_template(
+            R,
+            name,
+            [
+                {
+                    "name": "gpu",
+                    "exactly": {
+                        "deviceClassName": gpu,
+                        "allocationMode": "ExactCount",
+                        "count": count,
+                        "selectors": [{"cel": {"expression": expr}}],
+                    },
+                }
+            ],
+        )
+        lab.submit(
+            TrainingJob(name, R, gpus_per_replica=0, resource_claim_template=name, node_name=node),
+            Admission.NATIVE,
+        )
+    lab.wait_snapshot(
+        lambda s: all(j.fully_running for j in s.jobs.values()) and len(s.jobs) == 4,
+        "devices held",
+    )
+    attrs = lab.device_attributes()
+    free = lab.dra_free()
+    lines = []
+    for node in sorted(free):
+        by_root: dict[str, list[str]] = {}
+        for d in free[node]:
+            root = attrs[(gpu, node, d)]["resource.kubernetes.io/pcieRoot"]
+            by_root.setdefault(root, []).append(d)
+        groups = "  ".join(f"{r}[{','.join(ds)}]" for r, ds in sorted(by_root.items()))
+        lines.append(f"  {node}: {len(free[node])} free   {groups}")
+    n.show(
+        "free GPUs (ResourceSlices minus allocated claims), grouped by PCIe root:\n"
+        + "\n".join(lines)
+    )
+    check(
+        len(free.get("h800-r1-n1", [])) == 4 and len(free.get("h800-r2-n2", [])) == 2,
+        "fragmentation set up as intended",
+    )
+    n.point(
+        "只数张数的调度器会选空得最多的 r1-n1，可那 4 张空卡分散在 4 个 PCIe Root 下，凑不出同一交换机下的一对。"
+    )
+
+    n.step(
+        "提交一个 GPUDirect RDMA worker：ResourceClaim 要 2 GPU + 1 RDMA 网卡，约束 matchAttribute pcieRoot。"
+    )
+    lab.submit(
+        TrainingJob(
+            "allreduce", Q, gpus_per_replica=0, resource_claim_template="gpu2-nic-same-pcie-root"
+        ),
+        Admission.NATIVE,
+    )
+    s = lab.wait_snapshot(lambda s: s["allreduce"].fully_running, "claim allocated")
+    s.show_free = False
+    allocs = lab.allocations(Q, "allreduce")
+    roots = {attrs[(a.driver, a.pool, a.device)]["resource.kubernetes.io/pcieRoot"] for a in allocs}
+    n.show(
+        s.table()
+        + "\nallocated: "
+        + ", ".join(f"{a.pool}/{a.device}" for a in allocs)
+        + f"  (pcieRoot {', '.join(sorted(roots))})"
+    )
+    check(s["allreduce"].nodes == ["h800-r2-n2"], "scheduler picks the node where the claim fits")
+    check(len(allocs) == 3 and len(roots) == 1, "2 GPUs + 1 NIC under one PCIe root")
+    n.point(
+        "kube-scheduler 在选节点的同一步里就按属性选好了设备：落在 r2-n2，GPU 6/7 + 同 Root 的网卡。"
+    )
+
+    n.step("再提交一个一样的 worker。")
+    lab.submit(
+        TrainingJob(
+            "allreduce-2", Q, gpus_per_replica=0, resource_claim_template="gpu2-nic-same-pcie-root"
+        ),
+        Admission.NATIVE,
+    )
+    s = lab.wait_snapshot(
+        lambda s: s["allreduce-2"].pending and s["allreduce-2"].queue_message,
+        "unschedulable with a reason",
+    )
+    s.show_free = False
+    n.show(s)
+    n.point(
+        "r1-n1 明明还空 4 张卡，但没有两张在同一个 PCIe Root 下，于是不调度、并说明原因，而不是凑合放上去。"
+    )
+
+
 # ------------------------------------------------------------------- helpers
-def run(name: str, lab: Lab, narrator: Narrator | None = None) -> None:
+def run(name: str, lab: Lab | None, narrator: Narrator | None = None) -> None:
+    sc = REGISTRY[name]
+    if not sc.cluster:
+        sc.run(None, narrator or Silent())
+        return
+    if lab is None:
+        raise ValueError(f"scenario {name} needs a cluster")
     lab.reset()
     try:
-        REGISTRY[name].run(lab, narrator or Silent())
+        sc.run(lab, narrator or Silent())
     finally:
         lab.reset()

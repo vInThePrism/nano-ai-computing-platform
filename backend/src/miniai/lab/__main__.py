@@ -40,8 +40,9 @@ class Console:
         self.n += 1
         print(f"\n{CYAN}[{self.n}] {text}{RESET}")
 
-    def show(self, snap: Snapshot) -> None:
-        for line in snap.table().splitlines():
+    def show(self, snap: Snapshot | str) -> None:
+        text = snap if isinstance(snap, str) else snap.table()
+        for line in text.splitlines():
             color = RED if "PARTIAL" in line else (YELLOW if "Queued" in line else "")
             print(f"    {color}{line}{RESET}")
         self._wait()
@@ -63,11 +64,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {s.name:<20} 线{s.line}·{LINES[s.line]}  {s.title}")
         return 0
 
-    lab = Lab()
-    if not lab.installed():
-        print("lab pool not found: run `make lab-up` (or deploy/cluster/lab/up.sh) first")
-        return 2
     names = list(REGISTRY) if a.command == "all" else a.names
+    lab: Lab | None = None
+    if any(REGISTRY[x].cluster for x in names):
+        lab = Lab()
+        if not lab.installed():
+            print("lab pool not found: run `make lab-up` (or deploy/cluster/lab/up.sh) first")
+            return 2
     failed = 0
     for name in names:
         s = REGISTRY[name]

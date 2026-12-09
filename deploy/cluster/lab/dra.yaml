@@ -1,0 +1,736 @@
+# Dynamic Resource Allocation (resource.k8s.io/v1, GA since Kubernetes 1.34) for the lab.
+#
+# With `nvidia.com/gpu: 8` the scheduler sees a number. With DRA each node
+# publishes ResourceSlices: one entry per device with attributes, and a claim
+# can say *which* devices it needs, e.g. "2 GPUs and 1 RDMA NIC behind the same
+# PCIe root" (GPUDirect RDMA without crossing the CPU). kube-scheduler picks the
+# node *and* the devices in one step, instead of the kubelet's device plugin
+# discovering a bad fit after the pod is already bound.
+#
+# In a real cluster the slices are published by the drivers' kubelet plugins
+# (NVIDIA dra-driver-gpu, an RDMA/SR-IOV DRA driver). Here they are static,
+# mirroring an HGX H800 board:
+#
+#   PCIe root      GPUs       RDMA NICs     NUMA
+#   pci0000:15     gpu-0,1    nic-0,1       0
+#   pci0000:37     gpu-2,3    nic-2,3       0
+#   pci0000:97     gpu-4,5    nic-4,5       1
+#   pci0000:b7     gpu-6,7    nic-6,7       1
+#
+# Simulation shortcut: the lab nodes also advertise nvidia.com/gpu for the
+# count-based scenarios; the DRA scenario uses claims only, so the two
+# accounting systems never meet in one scenario.
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: gpu.miniai.io
+spec:
+  selectors:
+  - cel:
+      expression: device.driver == "gpu.miniai.io"
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: rdma.miniai.io
+spec:
+  selectors:
+  - cel:
+      expression: device.driver == "rdma.miniai.io"
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r1-n1-gpu
+spec:
+  driver: gpu.miniai.io
+  nodeName: h800-r1-n1
+  pool:
+    name: h800-r1-n1
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: gpu-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-0}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-1}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-2}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-3}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-4}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-5}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-6}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n1-7}
+    capacity:
+      memory: {value: 80Gi}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r1-n1-nic
+spec:
+  driver: rdma.miniai.io
+  nodeName: h800-r1-n1
+  pool:
+    name: h800-r1-n1
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: nic-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r1-n2-gpu
+spec:
+  driver: gpu.miniai.io
+  nodeName: h800-r1-n2
+  pool:
+    name: h800-r1-n2
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: gpu-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-0}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-1}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-2}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-3}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-4}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-5}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-6}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r1-n2-7}
+    capacity:
+      memory: {value: 80Gi}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r1-n2-nic
+spec:
+  driver: rdma.miniai.io
+  nodeName: h800-r1-n2
+  pool:
+    name: h800-r1-n2
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: nic-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r2-n1-gpu
+spec:
+  driver: gpu.miniai.io
+  nodeName: h800-r2-n1
+  pool:
+    name: h800-r2-n1
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: gpu-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-0}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-1}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-2}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-3}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-4}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-5}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-6}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n1-7}
+    capacity:
+      memory: {value: 80Gi}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r2-n1-nic
+spec:
+  driver: rdma.miniai.io
+  nodeName: h800-r2-n1
+  pool:
+    name: h800-r2-n1
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: nic-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r2-n2-gpu
+spec:
+  driver: gpu.miniai.io
+  nodeName: h800-r2-n2
+  pool:
+    name: h800-r2-n2
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: gpu-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-0}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-1}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-2}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-3}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-4}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-5}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-6}
+    capacity:
+      memory: {value: 80Gi}
+  - name: gpu-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      productName: {string: NVIDIA-H800}
+      nvlinkDomain: {string: nvswitch-0}
+      uuid: {string: GPU-h800-r2-n2-7}
+    capacity:
+      memory: {value: 80Gi}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: h800-r2-n2-nic
+spec:
+  driver: rdma.miniai.io
+  nodeName: h800-r2-n2
+  pool:
+    name: h800-r2-n2
+    generation: 1
+    resourceSliceCount: 1
+  devices:
+  - name: nic-0
+    attributes:
+      index: {int: 0}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-1
+    attributes:
+      index: {int: 1}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:15"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-2
+    attributes:
+      index: {int: 2}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-3
+    attributes:
+      index: {int: 3}
+      numaNode: {int: 0}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:37"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-4
+    attributes:
+      index: {int: 4}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-5
+    attributes:
+      index: {int: 5}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:97"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-6
+    attributes:
+      index: {int: 6}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+  - name: nic-7
+    attributes:
+      index: {int: 7}
+      numaNode: {int: 1}
+      resource.kubernetes.io/pcieRoot: {string: "pci0000:b7"}
+      linkSpeedGbps: {int: 400}
+      rdma: {bool: true}
+---
+# "2 GPUs + 1 RDMA NIC, all behind one PCIe root" - the claim a GPUDirect
+# RDMA worker wants. One template per tenant namespace.
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: gpu2-nic-same-pcie-root
+  namespace: team-research
+spec:
+  spec:
+    devices:
+      requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu.miniai.io
+          allocationMode: ExactCount
+          count: 2
+      - name: nic
+        exactly:
+          deviceClassName: rdma.miniai.io
+          allocationMode: ExactCount
+          count: 1
+      constraints:
+      - requests: [gpu, nic]
+        matchAttribute: resource.kubernetes.io/pcieRoot
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: gpu2-nic-same-pcie-root
+  namespace: team-quant
+spec:
+  spec:
+    devices:
+      requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu.miniai.io
+          allocationMode: ExactCount
+          count: 2
+      - name: nic
+        exactly:
+          deviceClassName: rdma.miniai.io
+          allocationMode: ExactCount
+          count: 1
+      constraints:
+      - requests: [gpu, nic]
+        matchAttribute: resource.kubernetes.io/pcieRoot
