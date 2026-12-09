@@ -53,6 +53,7 @@ def build_resource_manager(settings: Settings) -> ResourceManager:
             simulate=settings.k8s_simulate,
             placement=PLACEMENTS[settings.placement](),
             queueing=settings.queueing,
+            node_selector=settings.k8s_node_selector,
         )
     nodes = tuple(Node(n.name, n.gpus, n.gpu_model) for n in settings.nodes)
 
