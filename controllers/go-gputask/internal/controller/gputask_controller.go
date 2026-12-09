@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -62,6 +63,10 @@ type GPUTaskReconciler struct {
 	Scheme *runtime.Scheme
 	// Simulate adds the KWOK toleration so pods land on the fake GPU nodes.
 	Simulate bool
+	// Recorder writes Kubernetes Events on phase changes (events.k8s.io/v1), so
+	// `kubectl describe gputask` and the event pipeline show what happened
+	// without reading controller logs. Optional: nil disables events.
+	Recorder events.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=miniai.io,resources=gputasks,verbs=get;list;watch;create;update;patch;delete
@@ -69,6 +74,7 @@ type GPUTaskReconciler struct {
 // +kubebuilder:rbac:groups=miniai.io,resources=gputasks/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *GPUTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
@@ -92,6 +98,8 @@ func (r *GPUTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return ctrl.Result{}, err
 		}
 		log.Info("Created Job", "name", desired.Name)
+		r.event(&task, desired, corev1.EventTypeNormal, "JobCreated", "Create",
+			"created Job %s (%d GPU, queue %q)", desired.Name, task.Spec.GPUs, task.Spec.QueueName)
 		job = *desired
 	} else if err != nil {
 		return ctrl.Result{}, err
@@ -109,6 +117,7 @@ func (r *GPUTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if equalStatus(task.Status, newStatus) {
 		return ctrl.Result{}, nil
 	}
+	oldPhase := task.Status.Phase
 	task.Status = newStatus
 	if err := r.Status().Update(ctx, &task); err != nil {
 		if apierrors.IsConflict(err) {
@@ -116,7 +125,40 @@ func (r *GPUTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		return ctrl.Result{}, err
 	}
+	if newStatus.Phase != oldPhase {
+		r.phaseEvent(&task, &job, oldPhase)
+	}
 	return ctrl.Result{}, nil
+}
+
+// phaseEvent records one Event per phase transition (only after the status
+// write succeeded, so a conflict retry does not emit duplicates).
+func (r *GPUTaskReconciler) phaseEvent(t *miniaiv1alpha1.GPUTask, job *batchv1.Job, from miniaiv1alpha1.GPUTaskPhase) {
+	typ, reason := corev1.EventTypeNormal, string(t.Status.Phase)
+	note := fmt.Sprintf("%s -> %s", orNew(from), t.Status.Phase)
+	switch t.Status.Phase {
+	case miniaiv1alpha1.PhaseRunning:
+		note += " on node " + t.Status.Node
+	case miniaiv1alpha1.PhaseFailed:
+		typ = corev1.EventTypeWarning
+		note += ": " + t.Status.Reason
+	case miniaiv1alpha1.PhaseQueued:
+		note += ": " + t.Status.Reason
+	}
+	r.event(t, job, typ, reason, "Reconcile", "%s", note)
+}
+
+func orNew(p miniaiv1alpha1.GPUTaskPhase) string {
+	if p == "" {
+		return "New"
+	}
+	return string(p)
+}
+
+func (r *GPUTaskReconciler) event(t *miniaiv1alpha1.GPUTask, related runtime.Object, typ, reason, action, note string, args ...any) {
+	if r.Recorder != nil {
+		r.Recorder.Eventf(t, related, typ, reason, action, note, args...)
+	}
 }
 
 func jobName(t *miniaiv1alpha1.GPUTask) string { return "gputask-" + t.Name }

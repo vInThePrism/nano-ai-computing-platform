@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"k8s.io/client-go/tools/events"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -72,9 +73,11 @@ var _ = Describe("GPUTask Controller", func() {
 		})
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
+			recorder := events.NewFakeRecorder(10)
 			controllerReconciler := &GPUTaskReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
+				Client:   k8sClient,
+				Scheme:   k8sClient.Scheme(),
+				Recorder: recorder,
 			}
 
 			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
@@ -97,9 +100,14 @@ var _ = Describe("GPUTask Controller", func() {
 			Expect(gputask.Status.Phase).To(Equal(miniaiv1alpha1.PhaseQueued))
 			Expect(gputask.Status.JobName).To(Equal(job.Name))
 
-			By("being idempotent: a second reconcile changes nothing")
+			By("recording one Event for the Job and one for the phase change")
+			Expect(recorder.Events).To(Receive(ContainSubstring("JobCreated")))
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Queued"), ContainSubstring("New -> Queued"))))
+
+			By("being idempotent: a second reconcile changes nothing and emits nothing")
 			_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
 			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.Events).NotTo(Receive())
 		})
 	})
 })

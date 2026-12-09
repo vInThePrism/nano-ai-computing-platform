@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
 from miniai.core import LowestIndex, TopologyAware
 from miniai.k8s.workloads import Admission, Topology, TrainingJob
 
@@ -30,8 +32,10 @@ from .observability import (
     diagnose,
     inject_xid,
     timeline,
+    trace_job,
 )
 from .sim import simulate
+from .tracing import provider, tree
 
 
 class Narrator(Protocol):
@@ -815,7 +819,30 @@ def why_queued(lab: Lab, n: Narrator) -> None:
     spans = timeline(lab, Q, "alpha-sweep")
     n.show("\n".join(f"  {name:<45} {a:6.1f}s -> {b:6.1f}s" for name, a, b in spans))
     check(spans and spans[0][0].startswith("queued"), "timeline has the queueing span")
-    n.point("同样的时间点就是 trace 的 span：排队等待、准入到全部 rank 起来，各花了多久。")
+
+    n.step(
+        "同一份时间点导出成 OpenTelemetry trace（设置 OTEL_EXPORTER_OTLP_ENDPOINT 就发到 Tempo / Jaeger）。"
+    )
+    memory = InMemorySpanExporter()
+    trace_spans = trace_job(lab, Q, "alpha-sweep", provider(memory))
+    n.show(tree(trace_spans))
+    exported = memory.get_finished_spans()
+    check(len(exported) == len(trace_spans) == 4, "root + queue + 2 pod spans exported")
+    roots = [s for s in exported if s.parent is None]
+    check(
+        len(roots) == 1 and all(s.context.trace_id == roots[0].context.trace_id for s in exported),
+        "one trace, every span under the job root",
+    )
+    pod_spans = [s for s in exported if s.name.startswith("pod ")]
+    check(
+        all(s.attributes and s.attributes.get("gpu.uuid") for s in pod_spans),
+        "pod spans carry GPU UUIDs",
+    )
+    n.point(
+        "每个 Pod span 带着 node 和 GPU UUID，和 DCGM 指标的标签是同一套身份模型："
+        "在 trace 里看到哪个 rank 慢，直接跳到那几张卡的利用率和温度曲线。"
+        "span 是从 Kueue 条件和 Pod 时间戳反推的，不用改 Kueue 或调度器的代码。"
+    )
 
 
 # ------------------------------------------------------------------- helpers

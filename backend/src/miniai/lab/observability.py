@@ -43,6 +43,7 @@ from miniai.k8s.objects import GPU
 from miniai.k8s.workloads import L_JOB, L_TENANT
 
 from .cluster import DRA, KUEUE, SELECTOR, TENANTS, Lab
+from .tracing import SpanSpec, export, job_spans
 
 FAULTS_NS, FAULTS_CM = "default", "miniai-gpu-faults"
 HEALTH_TAINT = "nvidia.com/gpu-health"
@@ -450,3 +451,19 @@ def timeline(lab: Lab, tenant: str, job: str) -> list[tuple[str, float, float]]:
 
 def lab_selector() -> str:
     return SELECTOR
+
+
+def trace_job(lab: Lab, tenant: str, job: str, tp: Any = None) -> list[SpanSpec]:
+    """Build the job's trace from live objects; export it if a provider is given."""
+    j = lab._items_one(lab.batch.read_namespaced_job, job, f"team-{tenant}")
+    pods = lab._items(
+        lab.core.list_namespaced_pod, f"team-{tenant}", label_selector=f"{L_JOB}={job}"
+    )
+    gpus: dict[str, list[str]] = {}
+    for a in assignments(lab):
+        if a.job == job:
+            gpus.setdefault(a.pod, []).append(a.uuid)
+    spans = job_spans(j, _workload(lab, tenant, job), pods, gpus)
+    if tp is not None:
+        export(spans, tp)
+    return spans

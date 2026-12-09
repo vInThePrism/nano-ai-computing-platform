@@ -27,3 +27,4 @@
 | [0013](0013-elastic-provisioning.md) | 弹性伸缩：Kueue ProvisioningRequest 原子扩容，先买齐再准入；对比按 Pending Pod 扩容 | accepted |
 | [0014](0014-framework-integration.md) | 框架接入：KubeRay RayJob 经 Kueue 统一排队和整体抢占，不重写分布式框架 | accepted |
 | [0015](0015-multikueue.md) | 多数据中心：MultiKueue 全局队列分发到各机房，各机房保留自己的 Kueue | accepted |
+| [0016](0016-observability-signals.md) | 可观测性补全：对象反推 OTel trace、身份 join 的 recording rules、带单测的告警、控制器 Events 与 pprof | accepted |

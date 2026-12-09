@@ -67,6 +67,8 @@ Cohort "lab"
 | 平台不重写框架：RayJob 和 Indexed Job 共用队列、配额、抢占 | `DEMO=rayjob` | `build_ray_job()`，`deploy/cluster/kuberay-local.sh`，ADR-0014 | head(CPU)+2x8 worker 一次准入；高优先级到来时整个 RayJob 被挂起、RayCluster 整体删除；结束后重新准入 |
 | OpenAPI 生成 SDK / CLI | `sdk/python/miniai-cli/smoke.sh` | `sdk/python/`，`make sdk` | CI 检查 SDK 无漂移；生成的 SDK 抓到了一个返回非 problem+json 的路由 |
 | 统一身份模型 tenant → task → pod → node → gpu_uuid | `DEMO=gpu-fault` | `lab/observability.py` | 注入 XID 79 → 污点驱逐 → rank 在健康节点重建 → 报告给出 `ROOT CAUSE: GPU-h800-r1-n1-3 ... XID 79` |
+| 同一份时间点导出成 OpenTelemetry trace，Pod span 带 GPU UUID | `DEMO=why-queued` 第三步 | `lab/tracing.py`，ADR-0016 | 1 个 trace、4 个 span，全部挂在作业根 span 下，Pod span 带 node 和 8 个 GPU UUID |
+| 占着卡却不干活的作业会告警（半个 Gang、NCCL 卡住） | `promtool test rules` | `deploy/observability/`，ADR-0016 | 合成序列：挂住的作业 15 分钟后触发 GpuAllocatedButIdle，忙的作业不触发；XID 79 立即告警 |
 | 为什么排队、谁抢占了谁、每段多久 | `DEMO=why-queued`；CLI `miniai why` / `miniai timeline` | `diagnose()`，`timeline()` | Kueue 只给抢占者的 UID，平台解析为 `quant/alpha-sweep` |
 
 ## 三个追问，和能当场给出的证据
@@ -101,5 +103,5 @@ Job 不建 Pod，库存补到 4 台后一次买齐再放行，结束后自动缩
 - 节点和 kubelet 是 KWOK 模拟的：Pod 会"运行"，但不真正执行，GPU 指标由 `FakeDcgm` 生成；
 - GPU 到 Pod 的映射按创建顺序模拟（真实集群读 kubelet pod-resources API 或 DRA claim）；
 - ResourceSlice 是静态写入的（真实集群由 NVIDIA DRA driver 和网卡 DRA 驱动发布）；DRA 场景用原生调度（Kueue 对 DRA 的配额核算仍是 alpha）；
-- 时间线精度是秒，从对象时间戳推导，不是真正的 OpenTelemetry span；
+- trace 的精度是秒：span 是从对象时间戳反推的，看不到组件内部；
 - 云上扩容由 `FakeCloud` 扮演（创建 KWOK 节点），ProvisioningRequest 协议和 Kueue 一侧是真的。

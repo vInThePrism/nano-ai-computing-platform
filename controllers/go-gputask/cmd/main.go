@@ -66,6 +66,9 @@ func main() {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	var pprofAddr string
+	flag.StringVar(&pprofAddr, "pprof-bind-address", "",
+		"Serve net/http/pprof on this address (e.g. 127.0.0.1:8082) for CPU/heap profiles; empty disables it.")
 	var simulate bool
 	flag.BoolVar(&simulate, "simulate", true,
 		"Add the KWOK toleration so task pods land on simulated GPU nodes.")
@@ -166,6 +169,7 @@ func main() {
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
+		PprofBindAddress:       pprofAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "f1eab1c7.io",
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
@@ -189,6 +193,7 @@ func main() {
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
 		Simulate: simulate,
+		Recorder: mgr.GetEventRecorder("gputask-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "gputask")
 		os.Exit(1)
