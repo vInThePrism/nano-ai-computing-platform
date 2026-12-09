@@ -42,6 +42,11 @@ spec:
   # BestEffortFIFO = backfill (a blocked head does not block smaller jobs).
   # StrictFIFO     = strict order, head-of-line blocking. Same trade-off as ADR-0003.
   queueingStrategy: BestEffortFIFO
+  # Priority comes from the Job label kueue.x-k8s.io/priority-class
+  # (WorkloadPriorityClass, deploy/cluster/priorities.yaml). A higher-priority
+  # task may evict a lower-priority one; the evicted Job is suspended and requeued.
+  preemption:
+    withinClusterQueue: LowerPriority
   resourceGroups:
   - coveredResources: ["nvidia.com/gpu"]
     flavors:

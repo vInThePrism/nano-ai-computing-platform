@@ -109,3 +109,34 @@ def test_required_scenarios(rm: object) -> None:
     for gpus in (0, -1, 5):
         with pytest.raises(InvalidRequestError):
             rm.submit("bad", gpus)
+
+
+def test_kueue_priority_preemption() -> None:
+    """kueue mode: priority reaches Kueue (WorkloadPriorityClass) and preempts.
+
+    Regression: priority used to live only in a miniai.io/priority annotation,
+    which Kueue never reads, so every task had the same priority.
+    """
+    from miniai.k8s import KubernetesResourceManager, QueueMode
+    from miniai.k8s.manager import load_kube_config
+
+    if not _kueue_installed():
+        pytest.skip("Kueue not installed")
+    api = load_kube_config()
+    _delete_all_tasks(api)
+    rm = KubernetesResourceManager(QueueMode.KUEUE, namespace=NS)
+    try:
+        low4 = rm.submit("batch-low-4", 4, priority=10)
+        low2 = rm.submit("batch-low-2", 2, priority=10)
+        _eventually(lambda: rm.get_task(low4.id).status is TaskStatus.RUNNING)
+        _eventually(lambda: rm.get_task(low2.id).status is TaskStatus.RUNNING)
+        high = rm.submit("prod-high-4", 4, priority=90)
+        _eventually(lambda: rm.get_task(high.id).status is TaskStatus.RUNNING, timeout=60)
+        evicted = rm.get_task(low4.id)
+        assert evicted.status is TaskStatus.QUEUED
+        assert evicted.reason and "preempted" in evicted.reason
+        # the 2-GPU low-priority task was not needed for the 4 GPUs and keeps running
+        assert rm.get_task(low2.id).status is TaskStatus.RUNNING
+    finally:
+        rm.close()
+        _delete_all_tasks(api)
