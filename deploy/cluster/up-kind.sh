@@ -28,7 +28,8 @@ if [[ $WITH_KUEUE == 1 ]]; then
   kubectl apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/$KUEUE_VERSION/manifests.yaml"
   kubectl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=300s
   echo ">> Kueue config: waitForPodsReady + integrations (kueue/config-extra.yaml)"
-  kubectl -n kueue-system get configmap kueue-manager-config -o json | python3 -c '
+  PY="python3"; command -v uv >/dev/null && PY="uv run --no-project --with pyyaml python3"
+  kubectl -n kueue-system get configmap kueue-manager-config -o json | $PY -c '
 import json, sys, yaml
 cm = json.load(sys.stdin)
 key = "controller_manager_config.yaml"

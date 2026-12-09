@@ -54,12 +54,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: make gen-api
-      - name: Fail if generated files changed
-        run: git diff --exit-code frontend/src/api/
+      - run: make gen-api sdk
+      - name: Fail if generated files changed (frontend types, Python SDK)
+        run: git diff --exit-code frontend/src/api/ sdk/python/ && test -z "$(git status --porcelain sdk/python/)"
 
   e2e-kubernetes:
-    name: e2e on kind + KWOK + Kueue (native / platform / kueue modes)
+    name: e2e on kind + KWOK + Kueue (queue modes, scheduling lab, SDK/CLI)
     runs-on: ubuntu-latest
     needs: backend
     steps:
@@ -68,10 +68,13 @@ jobs:
         with:
           cluster_name: miniai
           node_image: kindest/node:v1.35.0
-      - run: deploy/cluster/up-kind.sh
       - uses: astral-sh/setup-uv@v6
+      - run: deploy/cluster/up-kind.sh
       - run: cd backend && uv sync --locked --all-extras
-      - run: make e2e
+      - name: e2e (3 queue modes) + lab scenarios (gang, cohort, preemption, TAS, DRA, GPU fault)
+        run: make e2e
+      - name: Generated SDK + miniai CLI against the live API
+        run: sdk/python/miniai-cli/smoke.sh
       - name: Deploy the platform itself into the cluster and drive it through its API
         run: |
           make deploy-kind
@@ -97,6 +100,8 @@ jobs:
         run: |
           kubectl get nodes,pods,jobs -A -o wide
           kubectl get workloads,clusterqueues -A || true
+          kubectl get resourceclaims -A -o wide || true
+          cat /tmp/miniai-cli-smoke.log || true
           kubectl -n kueue-system logs deploy/kueue-controller-manager --tail=100 || true
           kubectl -n miniai logs deploy/backend --tail=100 || true
 
