@@ -28,3 +28,4 @@
 | [0014](0014-framework-integration.md) | 框架接入：KubeRay RayJob 经 Kueue 统一排队和整体抢占，不重写分布式框架 | accepted |
 | [0015](0015-multikueue.md) | 多数据中心：MultiKueue 全局队列分发到各机房，各机房保留自己的 Kueue | accepted |
 | [0016](0016-observability-signals.md) | 可观测性补全：对象反推 OTel trace、身份 join 的 recording rules、带单测的告警、控制器 Events 与 pprof | accepted |
+| [0017](0017-runtime-and-network-isolation.md) | 运行时与网络隔离：Kata 按信任等级选用且开销计入配额；租户 NetworkPolicy（kind 上真实数据包验证）；RDMA 走 Multus + SR-IOV 旁路 | accepted |

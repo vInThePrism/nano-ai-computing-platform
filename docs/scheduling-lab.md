@@ -43,6 +43,8 @@ Cohort "lab"
 | 静态 ResourceQuota 是死天花板，Cohort 保底 + 借用 + 收回 | `DEMO=cohort` | `deploy/cluster/lab/kueue.yaml` | research 借满 32 卡 → quant 来了，正好收回 2 个借出的作业，原因 `InCohortReclamation` → quant 结束后自动重新借 |
 | 整作业级抢占 + checkpoint | `DEMO=priority` | `deploy/cluster/priorities.yaml`（WorkloadPriorityClass）| 低优先级作业 2 个 rank 一起挂起（`InClusterQueue`），保底内的作业不受影响 |
 | 弹性扩容：先确认能买齐整批机器再准入 | `DEMO=elastic` | `deploy/cluster/autoscaling/`，`lab/autoscaler.py`，ADR-0013 | 按 Pod 扩容：库存 3 台时买 3 台、3/4 rank 空转 24 卡；ProvisioningRequest：一台不买、0 个 Pod，补货后一次买齐 4 台再放行，结束后缩容 |
+| 不可信代码进 Kata 虚机，虚机开销计入租户配额 | `DEMO=kata` | `deploy/cluster/runtime/`，`Lab.with_runtime_scheduling`，ADR-0017 | Kata 作业只落 rack-2，Kueue 记账多 2 CPU + 4Gi，runc 作业 0；发现 Kueue TAS 看不到 RuntimeClass 的 nodeSelector，平台提交时补上 |
+| 租户网络隔离 | `deploy/cluster/network/verify.sh`（CI，kind） | `deploy/cluster/network/`，ADR-0017 | 真实数据包：同租户 OK、跨租户 BLOCKED、monitoring OK；RDMA 走 Multus + SR-IOV 第二网卡（`rdma_rails`，单测） |
 | 多数据中心：一个全局队列，作业去有空位的机房 | `DEMO=multikueue` | `deploy/cluster/multikueue/`，ADR-0015 | 2x8 只能整体放进 dc-west 就派到 dc-west；两边都满时在两边同时排队，dc-east 一空出来就派过去 |
 | 原生 PriorityClass 误杀单个 Pod | `DEMO=native-preemption` | 对照组 | 4 rank 作业被杀 1 个，剩 3 个占着 24 卡空等 |
 | Gang 放在哪一层：调度层（Coscheduling / 1.35 原生 Workload API）vs 准入层（Kueue） | `DEMO=gang-layers` | `scheduler/`（miniai-scheduler）、`Admission.COSCHEDULING / WORKLOAD_API`，ADR-0012 | 一台机器被占时 4x8 作业 0 个绑定（3 个停在 Permit）；同时 1x4 小任务也调度不上（调度层 Gang 等待时预留资源，Kueue 不预留）；空出后 4 个一起绑定 |
@@ -105,3 +107,5 @@ Job 不建 Pod，库存补到 4 台后一次买齐再放行，结束后自动缩
 - ResourceSlice 是静态写入的（真实集群由 NVIDIA DRA driver 和网卡 DRA 驱动发布）；DRA 场景用原生调度（Kueue 对 DRA 的配额核算仍是 alpha）；
 - trace 的精度是秒：span 是从对象时间戳反推的，看不到组件内部；
 - 云上扩容由 `FakeCloud` 扮演（创建 KWOK 节点），ProvisioningRequest 协议和 Kueue 一侧是真的。
+- Kata 只验证了"声明 → 调度 → 配额"这一侧：KWOK 节点上没有真的起虚机，VFIO 直通和 guest 内的 NCCL 拓扑没有测；
+- NetworkPolicy 只在 CI 的 kind（kindnet）上用真实数据包验证，本地 KWOK 没有数据面；Cilium 出口策略、Multus/SR-IOV 只有清单和单测。
