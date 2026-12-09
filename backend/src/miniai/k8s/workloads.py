@@ -46,10 +46,11 @@ TAS_PREFERRED = "kueue.x-k8s.io/podset-preferred-topology"
 # contrast Jobs (which deliberately carry no queue label) too.
 LOCAL_QUEUE = "gpu"
 POOL_LABEL = "miniai.io/pool"
-Pool = Literal["lab", "elastic"]
-POOL_QUEUE: dict[str, str] = {"lab": LOCAL_QUEUE, "elastic": "gpu-burst"}
-"""LocalQueue per node pool: the fixed lab pool, or cloud burst nodes bought on
-demand through a ProvisioningRequest (deploy/cluster/autoscaling/elastic.yaml)."""
+Pool = Literal["lab", "elastic", "global"]
+POOL_QUEUE: dict[str, str] = {"lab": LOCAL_QUEUE, "elastic": "gpu-burst", "global": "gpu-global"}
+"""LocalQueue per node pool: the fixed lab pool; cloud burst nodes bought on
+demand through a ProvisioningRequest (deploy/cluster/autoscaling/elastic.yaml);
+or any worker datacenter through MultiKueue (deploy/cluster/multikueue/)."""
 
 
 def pool_tolerations(pool: str) -> list[dict[str, str]]:

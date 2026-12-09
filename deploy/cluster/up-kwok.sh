@@ -8,6 +8,7 @@
 #                                        + the scheduling lab (lab/up.sh)
 #                                        + miniai-scheduler (scheduler-local.sh)
 #                                        + KubeRay operator (kuberay-local.sh)
+#                                        + MultiKueue workers (multikueue/up.sh)
 #
 # Requires: kwokctl, kubectl (+ go, openssl, python3 for --full).
 set -euo pipefail
@@ -25,5 +26,6 @@ if [[ "${1:-}" == "--full" ]]; then
   kubectl apply -f kueue/queues.yaml
   lab/up.sh
   ./scheduler-local.sh
+  multikueue/up.sh     # two worker datacenters for the multikueue scenario
 fi
 kubectl get nodes

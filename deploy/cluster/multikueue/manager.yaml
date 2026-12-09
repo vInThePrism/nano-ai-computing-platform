@@ -1,0 +1,73 @@
+# Manager side of MultiKueue: one global queue, no GPU nodes of its own.
+# A job submitted here is admitted against the *global* quota, then copied to
+# every worker datacenter (AllAtOnce dispatcher); the first worker whose own
+# Kueue admits it wins, the copies elsewhere are withdrawn, and the manager's
+# Job mirrors the winner's status.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: multidc
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: MultiKueueCluster
+metadata:
+  name: dc-east
+spec:
+  clusterSource:
+    kubeConfig: {locationType: Secret, location: dc-east-kubeconfig}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: MultiKueueCluster
+metadata:
+  name: dc-west
+spec:
+  clusterSource:
+    kubeConfig: {locationType: Secret, location: dc-west-kubeconfig}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: MultiKueueConfig
+metadata:
+  name: datacenters
+spec:
+  clusters: [dc-east, dc-west]
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: AdmissionCheck
+metadata:
+  name: multikueue
+spec:
+  controllerName: kueue.x-k8s.io/multikueue
+  parameters:
+    apiGroup: kueue.x-k8s.io
+    kind: MultiKueueConfig
+    name: datacenters
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: global
+spec:
+  namespaceSelector:
+    matchExpressions: [{key: miniai.io/tenant, operator: Exists}]
+  # The org-wide budget across datacenters; each DC still enforces its own.
+  resourceGroups:
+  - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
+    flavors:
+    - name: multidc
+      resources:
+      - {name: cpu, nominalQuota: 2000}
+      - {name: memory, nominalQuota: 32Ti}
+      - {name: nvidia.com/gpu, nominalQuota: 64}
+  admissionChecksStrategy:
+    admissionChecks:
+    - name: multikueue
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata: {name: gpu-global, namespace: team-research}
+spec: {clusterQueue: global}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata: {name: gpu-global, namespace: team-quant}
+spec: {clusterQueue: global}

@@ -385,6 +385,66 @@ def elastic(lab: Lab, n: Narrator) -> None:
         )
 
 
+@scenario(
+    "multikueue",
+    1,
+    "多数据中心：一个全局队列，MultiKueue 把作业派到有空位的机房",
+    "多个机房各有一套 K8s，研究员要关心作业该投到哪个机房吗？",
+)
+def multikueue(lab: Lab, n: Narrator) -> None:
+    dcs = lab.datacenters()
+    check(set(dcs) == {"dc-east", "dc-west"}, f"worker clusters missing: {sorted(dcs)}")
+    east, west = dcs["dc-east"], dcs["dc-west"]
+    for dc in dcs.values():
+        dc.wait_for(dc.is_empty, "worker datacenter is empty", timeout=60)
+
+    def show() -> Snapshot:
+        s = lab.snapshot()
+        n.show("[manager: global queue]\n" + s.table())
+        for name, dc in dcs.items():
+            n.show(f"[{name}]\n" + dc.snapshot().table())
+        return s
+
+    n.step(
+        "管理集群只有一个全局队列 gpu-global，自己没有 GPU。dc-east 有 1 台 8 卡，dc-west 有 2 台 8 卡。"
+    )
+    n.step("research 往全局队列提交一个 2x8 的作业。")
+    lab.submit(TrainingJob("pretrain", R, 2, 8, pool="global"))
+    lab.wait_snapshot(lambda s: s["pretrain"].cluster == "dc-west", "dispatched to dc-west")
+    west.wait_snapshot(lambda s: s["pretrain"].fully_running, "running in dc-west")
+    show()
+    check(not east._jobs(), "the copy in dc-east is withdrawn")
+    n.point(
+        "MultiKueue 把作业同时发给两个机房（AllAtOnce），各机房自己的 Kueue 判断放不放得下；"
+        "只有 dc-west 能整体放下，它赢了，dc-east 的副本被撤回。管理集群上的 Job 只镜像状态。"
+    )
+
+    n.step("再提交一个 1x8，然后又一个 1x8。")
+    lab.submit(TrainingJob("finetune", R, 1, 8, pool="global"))
+    lab.wait_snapshot(lambda s: s["finetune"].cluster == "dc-east", "dispatched to dc-east")
+    east.wait_snapshot(lambda s: s["finetune"].fully_running, "running in dc-east")
+    lab.submit(TrainingJob("eval", R, 1, 8, pool="global"))
+    s = lab.wait_snapshot(
+        lambda s: s["eval"].queue_message and "admission check" in s["eval"].queue_message,
+        "eval waits: both datacenters are full",
+    )
+    show()
+    check(s["eval"].cluster is None, "nowhere to run: not dispatched")
+    n.point(
+        "两个机房都满了：全局配额还够（64 卡），但没有机房能接，作业在全局队列里等，不会被塞进某个机房排长队。"
+    )
+
+    n.step("dc-east 的 finetune 结束。")
+    east.complete("finetune", R)
+    lab.wait_snapshot(lambda s: s["eval"].cluster == "dc-east", "eval dispatched to dc-east", 90)
+    east.wait_snapshot(lambda s: s["eval"].fully_running, "eval running in dc-east")
+    show()
+    n.point(
+        "空位一出来，等待的作业就派到那个机房。研究员只管提交到一个队列；"
+        "代价是数据和镜像要在各机房都就绪（数据本地性），跨机房的状态同步靠管理集群的 watch。"
+    )
+
+
 # ======================================================== line 2: topology
 @scenario(
     "topology",

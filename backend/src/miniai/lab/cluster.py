@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kubernetes import client
+from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 
 from miniai.k8s.manager import load_kube_config
@@ -83,6 +83,8 @@ class JobView:
     racks: list[str] = field(default_factory=list)
     admitted: bool = False
     cluster_queue: str | None = None
+    cluster: str | None = None
+    """MultiKueue: the worker datacenter the job was dispatched to."""
     priority: str | None = None
     preempted: str | None = None
     """Reason of the latest Kueue preemption (InClusterQueue / InCohortReclamation...)."""
@@ -109,6 +111,8 @@ class JobView:
     def state(self) -> str:
         if self.finished or (self.replicas and self.succeeded >= self.replicas):
             return "Finished"
+        if self.cluster and not self.running:
+            return "Dispatched"
         if self.fully_running:
             return "Running"
         if self.partial:
@@ -142,7 +146,9 @@ class Snapshot:
         why: list[str] = []
         for j in sorted(self.jobs.values(), key=lambda j: j.name):
             note = ""
-            if j.preempted:
+            if j.cluster:
+                note = f"-> {j.cluster}"
+            elif j.preempted:
                 note = f"preempted ({j.preempted})"
             elif j.state in ("Queued", "Pending") and j.queue_message:
                 note = "see below"
@@ -290,6 +296,25 @@ class Lab:
             r[0], r[1], job.namespace, r[2], build_ray_job(job)
         )
 
+    def datacenters(self) -> dict[str, Lab]:
+        """MultiKueue worker clusters (deploy/cluster/multikueue/up.sh), by name.
+
+        Found in the kubeconfig as <runtime>-miniai-<dc> next to the current
+        context <runtime>-miniai.
+        """
+        contexts, active = config.list_kube_config_contexts()  # type: ignore[no-untyped-call]
+        prefix = active["name"] + "-"
+        out = {}
+        for c in contexts:
+            if c["name"].startswith(prefix):
+                dc = c["name"][len(prefix) :]
+                api = config.new_client_from_config(context=c["name"])  # type: ignore[no-untyped-call]
+                out[dc] = Lab(api)
+        return dict(sorted(out.items()))
+
+    def is_empty(self) -> bool:
+        return not self._jobs()
+
     def has_kuberay(self) -> bool:
         try:
             self.custom.list_cluster_custom_object(*RAY, limit=1)
@@ -386,7 +411,9 @@ class Lab:
         return by_job
 
     def snapshot(self) -> Snapshot:
-        nodes = self._items(self.core.list_node, label_selector="miniai.io/pool in (lab,elastic)")
+        nodes = self._items(
+            self.core.list_node, label_selector="miniai.io/pool in (lab,elastic,global)"
+        )
         rack: dict[str, str] = {}
         cap: dict[str, int] = {}
         for nd in nodes:
@@ -512,6 +539,7 @@ def _apply_workload(v: JobView, w: dict[str, Any]) -> None:
 
     v.admitted = true("Admitted")
     v.cluster_queue = (st.get("admission") or {}).get("clusterQueue")
+    v.cluster = st.get("clusterName")
     if true("Preempted"):
         v.preempted = conds["Preempted"].get("reason")
     for ev in (st.get("schedulingStats") or {}).get("evictions") or []:

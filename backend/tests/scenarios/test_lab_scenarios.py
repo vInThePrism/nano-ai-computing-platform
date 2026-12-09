@@ -32,6 +32,8 @@ def test_cluster_scenario(lab: object, name: str) -> None:
     from miniai.lab import Lab, run
 
     assert isinstance(lab, Lab)
+    if name == "multikueue" and not lab.datacenters():
+        pytest.skip("no MultiKueue worker clusters (deploy/cluster/multikueue/up.sh)")
     run(name, lab)
 
 
