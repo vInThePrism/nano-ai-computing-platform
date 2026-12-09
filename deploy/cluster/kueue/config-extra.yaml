@@ -1,0 +1,22 @@
+# Kueue Configuration fields the platform relies on, shared by up-kind.sh
+# (merged into the kueue-manager-config ConfigMap) and kueue-local.sh.
+#
+# waitForPodsReady: Kueue admits a gang by *quota* (and TAS), but pods can still
+# fail to start (image pull, a node that just died, a stale topology snapshot).
+# If not every pod is Ready within the timeout, the whole workload is evicted and
+# requeued with backoff, so a half-started gang never holds GPUs indefinitely.
+waitForPodsReady:
+  timeout: 60s
+  blockAdmission: false
+  requeuingStrategy:
+    timestamp: Eviction
+    backoffBaseSeconds: 10
+    backoffMaxSeconds: 120
+integrations:
+  frameworks:
+  - batch/job
+  - jobset.x-k8s.io/jobset
+  - ray.io/rayjob
+  - ray.io/raycluster
+  - kubeflow.org/pytorchjob
+  - trainer.kubeflow.org/trainjob
