@@ -1,0 +1,184 @@
+"""Distributed training jobs: the AI-shaped workload model.
+
+The take-home's ``Task`` is one pod on one node. Real training is a *gang*:
+N workers x M GPUs that must all run at the same time (NCCL rendezvous waits
+for every rank), should sit close together in the network, and is expensive to
+kill. This module turns that model into Kubernetes objects:
+
+    TrainingJob(replicas=4, gpus_per_replica=8, tenant="research",
+                priority="high", topology=Topology.required("rack"))
+        -> batch/v1 Job, completionMode Indexed, parallelism = completions = 4
+           (one pod per rank, JOB_COMPLETION_INDEX = rank)
+
+and lets the *same* job be run through two very different control planes:
+
+* ``Admission.KUEUE`` - Job created suspended in the tenant's LocalQueue.
+  Kueue admits the whole job or nothing (one Workload with podset count N),
+  charges it to the tenant's quota, preempts it as a unit, and with TAS
+  picks a rack where all N pods fit before un-suspending it.
+* ``Admission.NATIVE`` - Job created running; kube-scheduler places each pod
+  independently. Kept on purpose as the *contrast*: it is what produces
+  partial gangs, deadlock and single-pod preemption in the lab scenarios.
+
+Why an Indexed Job and not JobSet / PyTorchJob / RayJob: it is built in (no
+extra operator in the lab), Kueue treats it as one gang, and every framework
+operator ends up creating this same shape. The platform-level ``framework``
+field is where PyTorchJob / RayJob would plug in (docs/adr/0009).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Literal
+
+from .objects import DOMAIN, GPU, KUEUE_QUEUE, L_MANAGED, MANAGER
+
+L_JOB = f"{DOMAIN}/job"
+L_TENANT = f"{DOMAIN}/tenant"
+L_KIND = f"{DOMAIN}/kind"
+A_DURATION = f"{DOMAIN}/duration"
+KUEUE_PRIORITY = "kueue.x-k8s.io/priority-class"
+TAS_REQUIRED = "kueue.x-k8s.io/podset-required-topology"
+TAS_PREFERRED = "kueue.x-k8s.io/podset-preferred-topology"
+
+# Not "default": Kueue's LocalQueueDefaulting would then capture the native-mode
+# contrast Jobs (which deliberately carry no queue label) too.
+LOCAL_QUEUE = "gpu"
+LAB_POOL = {"miniai.io/pool": "lab"}
+LAB_TOLERATIONS = [
+    {"key": "kwok.x-k8s.io/node", "operator": "Exists", "effect": "NoSchedule"},
+    {"key": "miniai.io/pool", "operator": "Equal", "value": "lab", "effect": "NoSchedule"},
+]
+
+# Topology levels -> node labels (must match deploy/cluster/lab/kueue.yaml Topology).
+LEVELS: dict[str, str] = {
+    "block": "cloud.miniai.io/block",
+    "rack": "cloud.miniai.io/rack",
+    "host": "kubernetes.io/hostname",
+}
+
+Priority = Literal["low", "normal", "high"]
+
+
+class Admission(StrEnum):
+    KUEUE = "kueue"
+    NATIVE = "native"
+
+
+@dataclass(frozen=True, slots=True)
+class Topology:
+    mode: Literal["required", "preferred"]
+    level: str
+
+    @classmethod
+    def required(cls, level: str) -> Topology:
+        return cls("required", level)
+
+    @classmethod
+    def preferred(cls, level: str) -> Topology:
+        return cls("preferred", level)
+
+    def annotation(self) -> tuple[str, str]:
+        key = TAS_REQUIRED if self.mode == "required" else TAS_PREFERRED
+        return key, LEVELS[self.level]
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingJob:
+    name: str
+    tenant: str
+    replicas: int = 1
+    gpus_per_replica: int = 8
+    priority: Priority = "normal"
+    topology: Topology | None = None
+    duration_s: float | None = None
+    """Simulated run time (KWOK finishes the pods). None: until completed."""
+    resource_claim_template: str | None = None
+    """DRA: request devices through a ResourceClaimTemplate instead of a GPU count."""
+    runtime_class: str | None = None
+    """e.g. "kata-qemu" for VM-isolated tenants (not run in the lab)."""
+    labels: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def namespace(self) -> str:
+        return f"team-{self.tenant}"
+
+    @property
+    def total_gpus(self) -> int:
+        return self.replicas * self.gpus_per_replica
+
+
+def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]:
+    if job.replicas < 1 or job.gpus_per_replica < 0:
+        raise ValueError("replicas must be >= 1 and gpus_per_replica >= 0")
+    labels = {
+        L_MANAGED: MANAGER,
+        L_JOB: job.name,
+        L_TENANT: job.tenant,
+        L_KIND: "training",
+        **job.labels,
+    }
+    pod_labels = dict(labels)
+    pod_annotations: dict[str, str] = {}
+    if job.duration_s is not None:
+        pod_annotations[A_DURATION] = f"{int(job.duration_s * 1000)}ms"
+
+    container: dict[str, Any] = {
+        "name": "worker",
+        "image": "busybox:1.36",
+        # A real image would run torchrun with --node-rank=$JOB_COMPLETION_INDEX.
+        "command": ["sh", "-c", "echo rank $JOB_COMPLETION_INDEX; sleep infinity"],
+        "resources": {},
+    }
+    if job.resource_claim_template is None and job.gpus_per_replica:
+        container["resources"] = {"limits": {GPU: str(job.gpus_per_replica)}}
+    pod_spec: dict[str, Any] = {
+        "restartPolicy": "Never",
+        "containers": [container],
+        "nodeSelector": dict(LAB_POOL),
+        "tolerations": [dict(t) for t in LAB_TOLERATIONS],
+    }
+    if job.resource_claim_template:
+        container["resources"] = {"claims": [{"name": "gpus"}]}
+        pod_spec["resourceClaims"] = [
+            {"name": "gpus", "resourceClaimTemplateName": job.resource_claim_template}
+        ]
+    if job.runtime_class:
+        pod_spec["runtimeClassName"] = job.runtime_class
+
+    if admission is Admission.KUEUE:
+        labels[KUEUE_QUEUE] = LOCAL_QUEUE
+        labels[KUEUE_PRIORITY] = f"miniai-{job.priority}"
+        if job.topology:
+            k, v = job.topology.annotation()
+            pod_annotations[k] = v
+    else:
+        # Native: kube-scheduler only knows pod priority.
+        pod_spec["priorityClassName"] = (
+            "miniai-pod-high" if job.priority == "high" else "miniai-pod-low"
+        )
+
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": job.name, "namespace": job.namespace, "labels": labels},
+        "spec": {
+            "suspend": admission is Admission.KUEUE,
+            "completionMode": "Indexed",
+            "parallelism": job.replicas,
+            "completions": job.replicas,
+            # A gang either all succeeds or the job fails; node loss is not a failure.
+            "backoffLimit": job.replicas * 2,
+            "podFailurePolicy": {
+                "rules": [
+                    {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]},
+                    {"action": "FailJob", "onExitCodes": {"operator": "NotIn", "values": [0]}},
+                ]
+            },
+            "template": {
+                "metadata": {"labels": pod_labels, "annotations": pod_annotations},
+                "spec": pod_spec,
+            },
+        },
+    }
