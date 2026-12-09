@@ -1,0 +1,75 @@
+# Elastic "cloud burst" pool for the autoscaling scenario.
+#
+# No nodes exist up front: they are bought on demand. The question is *when*
+# to buy them. Pod-driven autoscaling (classic cluster-autoscaler) buys a node
+# per pending pod, so a 4-node gang with only 3 nodes in stock ends up with 3
+# expensive nodes running 3/4 of a job that cannot start. Here Kueue asks for
+# capacity *before* admission with a ProvisioningRequest of the atomic class:
+# either all nodes for the gang, or none, and the Job stays suspended (no
+# pods) until the answer is "provisioned".
+#
+# The provisioner on the other side is cluster-autoscaler (or Karpenter / GKE
+# DWS) in a real cluster; in the lab it is miniai.lab.autoscaler.FakeCloud,
+# which creates KWOK nodes.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: h800-elastic
+spec:
+  nodeLabels:
+    miniai.io/pool: elastic
+  tolerations:
+  - {key: kwok.x-k8s.io/node, operator: Exists, effect: NoSchedule}
+  - {key: miniai.io/pool, operator: Equal, value: elastic, effect: NoSchedule}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ProvisioningRequestConfig
+metadata:
+  name: atomic-scale-up
+spec:
+  # cluster-autoscaler's all-or-nothing class: provision every node of the
+  # request, or none of them.
+  provisioningClassName: best-effort-atomic-scale-up.autoscaling.x-k8s.io
+  # Only GPU demand needs new nodes; a CPU-only job would skip the check.
+  managedResources: ["nvidia.com/gpu"]
+  retryStrategy:
+    backoffLimitCount: 3
+    backoffBaseSeconds: 5
+    backoffMaxSeconds: 10
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: AdmissionCheck
+metadata:
+  name: atomic-scale-up
+spec:
+  controllerName: kueue.x-k8s.io/provisioning-request
+  parameters:
+    apiGroup: kueue.x-k8s.io
+    kind: ProvisioningRequestConfig
+    name: atomic-scale-up
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: research-burst
+spec:
+  namespaceSelector:
+    matchLabels: {miniai.io/tenant: research}
+  # The budget, not the hardware: how many cloud GPUs research may rent at once.
+  resourceGroups:
+  - coveredResources: ["nvidia.com/gpu"]
+    flavors:
+    - name: h800-elastic
+      resources:
+      - {name: nvidia.com/gpu, nominalQuota: 64}
+  admissionChecksStrategy:
+    admissionChecks:
+    - name: atomic-scale-up
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: gpu-burst
+  namespace: team-research
+spec:
+  clusterQueue: research-burst

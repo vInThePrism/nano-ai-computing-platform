@@ -36,6 +36,9 @@ fi
 
 echo ">> CRDs and webhook configurations (-> https://127.0.0.1:9443)"
 kubectl apply --server-side -f "$SRC/config/components/crd/bases/" >/dev/null
+# Kueue only starts its ProvisioningRequest admission check if this CRD exists
+# when it boots (cluster-autoscaler normally installs it).
+kubectl apply --server-side -f autoscaling/provisioningrequest-crd.yaml >/dev/null
 kubectl create namespace kueue-system --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 python3 - "$SRC/config/components/webhook/manifests.yaml" "$CERTS/tls.crt" <<'EOF' | kubectl apply -f -
 import base64, sys, yaml
@@ -65,6 +68,8 @@ $(cat kueue/config-extra.yaml)
 EOF
 
 pkill -f "$BIN" || true
+# wait for the old process to release its ports (9443/8443/8081)
+for _ in {1..60}; do pgrep -f "$BIN" >/dev/null || break; sleep 0.5; done
 # Kueue reads metrics certs from a fixed path when internal cert management is off.
 SUDO=""; [[ -w /etc ]] || SUDO=sudo
 $SUDO mkdir -p /etc/kueue/metrics/certs && $SUDO cp "$CERTS"/tls.* /etc/kueue/metrics/certs/

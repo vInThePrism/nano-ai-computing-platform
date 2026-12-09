@@ -130,3 +130,16 @@ def test_workload_api_job_references_gang_workload() -> None:
 @pytest.mark.parametrize("admission", [Admission.KUEUE, Admission.NATIVE])
 def test_admission_and_native_need_no_group_object(admission: Admission) -> None:
     assert build_gang_group(TrainingJob("x", "quant"), admission) is None
+
+
+def test_elastic_pool_uses_burst_queue_and_pool_selector() -> None:
+    body = build_training_job(TrainingJob("b", "research", pool="elastic"), Admission.KUEUE)
+    pod = body["spec"]["template"]["spec"]
+    assert body["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "gpu-burst"
+    assert pod["nodeSelector"] == {"miniai.io/pool": "elastic"}
+    assert {
+        "key": "miniai.io/pool",
+        "operator": "Equal",
+        "value": "elastic",
+        "effect": "NoSchedule",
+    } in pod["tolerations"]

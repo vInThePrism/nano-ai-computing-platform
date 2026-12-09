@@ -45,11 +45,22 @@ TAS_PREFERRED = "kueue.x-k8s.io/podset-preferred-topology"
 # Not "default": Kueue's LocalQueueDefaulting would then capture the native-mode
 # contrast Jobs (which deliberately carry no queue label) too.
 LOCAL_QUEUE = "gpu"
-LAB_POOL = {"miniai.io/pool": "lab"}
-LAB_TOLERATIONS = [
-    {"key": "kwok.x-k8s.io/node", "operator": "Exists", "effect": "NoSchedule"},
-    {"key": "miniai.io/pool", "operator": "Equal", "value": "lab", "effect": "NoSchedule"},
-]
+POOL_LABEL = "miniai.io/pool"
+Pool = Literal["lab", "elastic"]
+POOL_QUEUE: dict[str, str] = {"lab": LOCAL_QUEUE, "elastic": "gpu-burst"}
+"""LocalQueue per node pool: the fixed lab pool, or cloud burst nodes bought on
+demand through a ProvisioningRequest (deploy/cluster/autoscaling/elastic.yaml)."""
+
+
+def pool_tolerations(pool: str) -> list[dict[str, str]]:
+    return [
+        {"key": "kwok.x-k8s.io/node", "operator": "Exists", "effect": "NoSchedule"},
+        {"key": POOL_LABEL, "operator": "Equal", "value": pool, "effect": "NoSchedule"},
+    ]
+
+
+LAB_POOL = {POOL_LABEL: "lab"}
+LAB_TOLERATIONS = pool_tolerations("lab")
 
 # Topology levels -> node labels (must match deploy/cluster/lab/kueue.yaml Topology).
 LEVELS: dict[str, str] = {
@@ -113,6 +124,7 @@ class TrainingJob:
     """DRA: request devices through a ResourceClaimTemplate instead of a GPU count."""
     node_name: str | None = None
     """Pin to one node (lab scenarios use it to create fragmentation on purpose)."""
+    pool: Pool = "lab"
     runtime_class: str | None = None
     """e.g. "kata-qemu" for VM-isolated tenants (not run in the lab)."""
     labels: dict[str, str] = field(default_factory=dict)
@@ -153,8 +165,8 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
         "containers": [container],
-        "nodeSelector": dict(LAB_POOL),
-        "tolerations": [dict(t) for t in LAB_TOLERATIONS],
+        "nodeSelector": {POOL_LABEL: job.pool},
+        "tolerations": pool_tolerations(job.pool),
     }
     if job.resource_claim_template:
         container["resources"] = {"claims": [{"name": "gpus"}]}
@@ -167,7 +179,7 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
         pod_spec["runtimeClassName"] = job.runtime_class
 
     if admission is Admission.KUEUE:
-        labels[KUEUE_QUEUE] = LOCAL_QUEUE
+        labels[KUEUE_QUEUE] = POOL_QUEUE[job.pool]
         labels[KUEUE_PRIORITY] = f"miniai-{job.priority}"
         if job.topology:
             k, v = job.topology.annotation()

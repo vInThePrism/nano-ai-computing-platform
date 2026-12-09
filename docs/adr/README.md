@@ -24,3 +24,4 @@
 | [0010](0010-topology-and-dra.md) | 硬件拓扑透传：Kueue TAS（block/rack/host）、机内拓扑感知选卡、DRA 设备约束 | accepted |
 | [0011](0011-observability-and-sdk.md) | 工程闭环：统一身份模型 + DCGM + GPU 健康控制器 + 根因报告；SDK 从 OpenAPI 生成 | accepted |
 | [0012](0012-scheduler-plugins.md) | 调度器层：自编译 miniai-scheduler（Coscheduling + GangTopology 打分），对比 1.35 原生 Workload Gang | accepted |
+| [0013](0013-elastic-provisioning.md) | 弹性伸缩：Kueue ProvisioningRequest 原子扩容，先买齐再准入；对比按 Pending Pod 扩容 | accepted |

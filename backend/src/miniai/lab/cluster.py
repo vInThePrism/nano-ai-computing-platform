@@ -190,6 +190,8 @@ class Lab:
         self.wait_for(
             lambda: not self._pods() and not self._jobs(), "lab is empty", timeout=timeout
         )
+        # cloud burst nodes bought by the elastic scenario (miniai.lab.autoscaler)
+        self.core.delete_collection_node(label_selector="miniai.io/pool=elastic")
         for t in TENANTS:
             self.custom.delete_collection_namespaced_custom_object(
                 *DRA, f"team-{t}", "resourceclaimtemplates", label_selector=TEMP
@@ -341,7 +343,7 @@ class Lab:
         return by_job
 
     def snapshot(self) -> Snapshot:
-        nodes = self._items(self.core.list_node, label_selector="miniai.io/pool=lab")
+        nodes = self._items(self.core.list_node, label_selector="miniai.io/pool in (lab,elastic)")
         rack: dict[str, str] = {}
         cap: dict[str, int] = {}
         for nd in nodes:
@@ -455,6 +457,15 @@ def _apply_workload(v: JobView, w: dict[str, Any]) -> None:
         v.evictions += int(ev.get("count", 0))
     if not v.admitted and (qr := conds.get("QuotaReserved")):
         v.queue_message = qr.get("message")
+        # Quota is reserved but an admission check (e.g. ProvisioningRequest:
+        # "are the nodes there yet?") still says no.
+        if qr.get("status") == "True":
+            for ac in st.get("admissionChecks") or []:
+                if ac.get("state") != "Ready":
+                    v.queue_message = (
+                        f"quota reserved, admission check {ac['name']} is {ac.get('state')}: "
+                        f"{ac.get('message', '')}"
+                    )
 
 
 def tenants_of(jobs: Iterable[JobView]) -> set[str]:

@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from miniai.core import LowestIndex, TopologyAware
 from miniai.k8s.workloads import Admission, Topology, TrainingJob
 
+from .autoscaler import FakeCloud
 from .cluster import Lab, Snapshot, check
 from .observability import (
     HEALTH_TAINT as HEALTH_TAINT_KEY,
@@ -312,6 +313,76 @@ def gang_layers(lab: Lab, n: Narrator) -> None:
         "准入层（Kueue）只算配额、不占资源，但『放得下』要靠 TAS 或 waitForPodsReady 兜底。"
         "生产上两层叠加：Kueue 管配额和排队，调度层管最后一步的原子绑定。"
     )
+
+
+@scenario(
+    "elastic",
+    1,
+    "弹性扩容：先确认能买齐整批机器再放行（ProvisioningRequest），而不是按 Pending Pod 一台台买",
+    "为什么不能让大任务直接触发云上买卡？",
+)
+def elastic(lab: Lab, n: Narrator) -> None:
+    n.step(
+        "云上这个区域只剩 3 台 H800 整机可买。research 要跑一个 4x8 的作业，本地实验室池不够，走云上弹性池。"
+    )
+    n.step(
+        "第一轮：经典按 Pod 扩容（cluster-autoscaler 的默认方式）。Job 直接放行，Pending 一个 Pod 买一台。"
+    )
+    cloud = FakeCloud(lab, "pod-driven", stock=3)
+    with cloud.running():
+        lab.submit(TrainingJob("burst", R, 4, 8, pool="elastic"), Admission.NATIVE)
+        s = lab.wait_snapshot(
+            lambda s: s["burst"].running == 3 and not cloud.stock,
+            "3 nodes bought, 3 of 4 ranks running",
+        )
+        time.sleep(1)
+        s = lab.snapshot()
+    n.show(s)
+    n.show("\n".join(cloud.log))
+    check(s["burst"].partial, "pod-driven scale-up leaves a partial gang")
+    check(len(cloud.nodes()) == 3, "3 nodes were bought")
+    n.point(
+        f"买了 3 台机器，跑起 3 个 rank，第 4 个永远等不到：{s.wasted_gpus} 张刚买的卡在空转烧钱。"
+        "autoscaler 只看得到 Pod，看不到『这 4 个 Pod 是一个整体』。"
+    )
+
+    lab.reset()
+    n.step("第二轮：交给 Kueue。队列 gpu-burst 挂了 ProvisioningRequest 准入检查（原子扩容类）。")
+    cloud = FakeCloud(lab, "atomic", stock=3)
+    with cloud.running():
+        lab.submit(TrainingJob("burst", R, 4, 8, pool="elastic"))
+        s = lab.wait_snapshot(
+            lambda s: "bought none" in (s["burst"].queue_message or ""),
+            "atomic request refused, nothing bought",
+        )
+        n.show(s)
+        n.show("\n".join(cloud.log))
+        check(s["burst"].running == 0 and s["burst"].pending == 0, "job stays suspended, no pods")
+        check(not cloud.nodes(), "atomic scale-up buys nothing when it cannot buy everything")
+        n.point(
+            "Kueue 先占住配额，再向 autoscaler 要『4 台，要么全给要么不给』。库存只有 3 台，一台都没买，"
+            "Job 保持 suspend、连 Pod 都没建。Kueue 把预留的配额也退回队列，退避后再试（retryStrategy）。"
+        )
+
+        n.step("换了个可用区，库存补到 4 台。")
+        cloud.stock = 4
+        s = lab.wait_snapshot(
+            lambda s: s["burst"].fully_running, "provisioned, then admitted", timeout=90
+        )
+        n.show(s)
+        n.show("\n".join(cloud.log))
+        check(len(cloud.nodes()) == 4, "exactly the 4 nodes of the gang were bought")
+        check(s.wasted_gpus == 0, "no partial gang")
+        n.point("重试时 4 台一次买齐，Provisioned 之后 Kueue 才解除 suspend，4 个 rank 同时起来。")
+
+        n.step("训练结束。")
+        lab.complete("burst", R)
+        lab.wait_for(lambda: not cloud.nodes(), "idle cloud nodes scaled down", timeout=60)
+        n.show("\n".join(cloud.log[-4:]))
+        n.point(
+            "空闲机器自动缩容。代价：准入要等『买机器 + 开机』这段时间，"
+            "而且等待期间配额是被占住的（QuotaReserved），换来的是不再为半个作业买单。"
+        )
 
 
 # ======================================================== line 2: topology

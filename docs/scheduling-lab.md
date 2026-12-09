@@ -42,6 +42,7 @@ Cohort "lab"
 | Kueue 整作业准入：要么全上、要么全等 | `DEMO=gang` 第二轮 | `Admission.KUEUE`：Job 先 `suspend` | 排队的作业 0 个 Pod，空转 0 卡；释放后整体放行 |
 | 静态 ResourceQuota 是死天花板，Cohort 保底 + 借用 + 收回 | `DEMO=cohort` | `deploy/cluster/lab/kueue.yaml` | research 借满 32 卡 → quant 来了，正好收回 2 个借出的作业，原因 `InCohortReclamation` → quant 结束后自动重新借 |
 | 整作业级抢占 + checkpoint | `DEMO=priority` | `deploy/cluster/priorities.yaml`（WorkloadPriorityClass）| 低优先级作业 2 个 rank 一起挂起（`InClusterQueue`），保底内的作业不受影响 |
+| 弹性扩容：先确认能买齐整批机器再准入 | `DEMO=elastic` | `deploy/cluster/autoscaling/`，`lab/autoscaler.py`，ADR-0013 | 按 Pod 扩容：库存 3 台时买 3 台、3/4 rank 空转 24 卡；ProvisioningRequest：一台不买、0 个 Pod，补货后一次买齐 4 台再放行，结束后缩容 |
 | 原生 PriorityClass 误杀单个 Pod | `DEMO=native-preemption` | 对照组 | 4 rank 作业被杀 1 个，剩 3 个占着 24 卡空等 |
 | Gang 放在哪一层：调度层（Coscheduling / 1.35 原生 Workload API）vs 准入层（Kueue） | `DEMO=gang-layers` | `scheduler/`（miniai-scheduler）、`Admission.COSCHEDULING / WORKLOAD_API`，ADR-0012 | 一台机器被占时 4x8 作业 0 个绑定（3 个停在 Permit）；同时 1x4 小任务也调度不上（调度层 Gang 等待时预留资源，Kueue 不预留）；空出后 4 个一起绑定 |
 
@@ -78,7 +79,8 @@ Cohort "lab"
 **追问 2：为什么不能让大任务直接触发云上买卡？**
 半成品空转烧钱：4 节点任务先放行 2 个 Pod 去触发扩容，只扩出 1 台，剩下的卡全在干烧。
 正解是准入与扩容联动（Kueue ProvisioningRequest + Cluster Autoscaler / Karpenter），凑齐再整体解冻。
-（实验室未接 autoscaler；`gang` 场景展示的"未准入不建 Pod"正是这个机制的前提。）
+证据：`elastic` 场景。按 Pod 扩容时库存 3 台，买了 3 台跑 3/4 个 rank，24 卡空转；原子 ProvisioningRequest 一台不买、
+Job 不建 Pod，库存补到 4 台后一次买齐再放行，结束后自动缩容。详见 ADR-0013。
 
 **追问 3：为什么不直接用原生 PriorityClass 做抢占？**
 粒度错配与爆炸半径。证据：`native-preemption`（杀 1 个 rank，3 个空转）对比 `priority`（整组挂起）。
@@ -99,4 +101,4 @@ Cohort "lab"
 - GPU 到 Pod 的映射按创建顺序模拟（真实集群读 kubelet pod-resources API 或 DRA claim）；
 - ResourceSlice 是静态写入的（真实集群由 NVIDIA DRA driver 和网卡 DRA 驱动发布）；DRA 场景用原生调度（Kueue 对 DRA 的配额核算仍是 alpha）；
 - 时间线精度是秒，从对象时间戳推导，不是真正的 OpenTelemetry span；
-- 没有接 Cluster Autoscaler / ProvisioningRequest，没有多集群（MultiKueue）。
+- 云上扩容由 `FakeCloud` 扮演（创建 KWOK 节点），ProvisioningRequest 协议和 Kueue 一侧是真的。

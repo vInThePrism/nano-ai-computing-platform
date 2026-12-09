@@ -25,6 +25,7 @@ kubectl config view --minify --flatten > "$WORK/kubeconfig"
 sed "s#KUBECONFIG_PATH#$WORK/kubeconfig#" scheduler/config.yaml > "$WORK/config.yaml"
 
 pkill -f "$BIN" || true
+for _ in {1..60}; do pgrep -f "$BIN" >/dev/null || break; sleep 0.5; done
 # --pod-max-in-unschedulable-pods-duration: Coscheduling only re-queues a
 # rejected PodGroup on Pod/PodGroup *add* events, not when GPUs are released
 # (an assigned pod finishing). Without this the gang waits for the 5 minute
