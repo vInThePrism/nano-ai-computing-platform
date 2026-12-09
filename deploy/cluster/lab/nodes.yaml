@@ -78,6 +78,7 @@ metadata:
     nvidia.com/gpu.count: "8"
     cloud.miniai.io/block: block-1
     cloud.miniai.io/rack: rack-2
+    katacontainers.io/kata-runtime: "true"   # Kata + VFIO installed (runtime/runtimeclasses.yaml)
 spec:
   taints:
   - key: kwok.x-k8s.io/node
@@ -105,6 +106,7 @@ metadata:
     nvidia.com/gpu.count: "8"
     cloud.miniai.io/block: block-1
     cloud.miniai.io/rack: rack-2
+    katacontainers.io/kata-runtime: "true"   # Kata + VFIO installed (runtime/runtimeclasses.yaml)
 spec:
   taints:
   - key: kwok.x-k8s.io/node

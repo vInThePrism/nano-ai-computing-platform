@@ -12,7 +12,7 @@ import contextlib
 import json
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kubernetes import client, config
@@ -91,6 +91,8 @@ class JobView:
     evictions: int = 0
     finished: bool = False
     succeeded: int = 0
+    charged: dict[str, str] = field(default_factory=dict)
+    """Quota Kueue charged at admission, per resource (podSetAssignments resourceUsage)."""
     queue_message: str | None = None
     """Why it is not running: Kueue's reason (queued) or kube-scheduler's (pending)."""
 
@@ -278,6 +280,8 @@ class Lab:
         return out
 
     def submit(self, job: TrainingJob, admission: Admission = Admission.KUEUE) -> None:
+        if job.runtime_class:
+            job = self.with_runtime_scheduling(job)
         if group := build_gang_group(job, admission):
             # Group first: a pod that arrives before its group is scheduled alone.
             api = GANG_WORKLOADS if admission is Admission.WORKLOAD_API else POD_GROUPS
@@ -288,6 +292,19 @@ class Lab:
         # model rejects fields newer than the client (pod.spec.workloadRef, 1.35).
         body = build_training_job(job, admission)
         self.custom.create_namespaced_custom_object("batch", "v1", job.namespace, "jobs", body)
+
+    def with_runtime_scheduling(self, job: TrainingJob) -> TrainingJob:
+        """Copy the RuntimeClass's nodeSelector into the job's pod template.
+
+        The RuntimeClass admission plugin merges it into each *pod* at creation,
+        but Kueue's topology-aware admission picks the hosts earlier, from the
+        Job's pod template, so it would pick nodes without Kata and the pods
+        would never schedule (found by the kata scenario).
+        """
+        assert job.runtime_class
+        rc = client.NodeV1Api(self.core.api_client).read_runtime_class(job.runtime_class)
+        sel = dict((rc.scheduling and rc.scheduling.node_selector) or {})
+        return replace(job, node_selector={**sel, **job.node_selector})
 
     def submit_ray(self, job: TrainingJob) -> None:
         """The same gang as a KubeRay RayJob, always through Kueue."""
@@ -540,6 +557,9 @@ def _apply_workload(v: JobView, w: dict[str, Any]) -> None:
     v.admitted = true("Admitted")
     v.cluster_queue = (st.get("admission") or {}).get("clusterQueue")
     v.cluster = st.get("clusterName")
+    for psa in (st.get("admission") or {}).get("podSetAssignments") or []:
+        for r, q in (psa.get("resourceUsage") or {}).items():
+            v.charged[r] = q if r not in v.charged else f"{v.charged[r]}+{q}"
     if true("Preempted"):
         v.preempted = conds["Preempted"].get("reason")
     for ev in (st.get("schedulingStats") or {}).get("evictions") or []:

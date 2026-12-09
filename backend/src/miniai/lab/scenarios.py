@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from kubernetes.utils import parse_quantity
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from miniai.core import LowestIndex, TopologyAware
@@ -83,6 +84,11 @@ def scenario(
 
 
 R, Q = "research", "quant"
+KATA = "kata-qemu-nvidia-gpu"  # deploy/cluster/runtime/runtimeclasses.yaml
+
+
+def _qty(q: str) -> float:
+    return float(parse_quantity(q))  # type: ignore[no-untyped-call]
 
 
 # =========================================================== line 1: governance
@@ -690,6 +696,54 @@ def dra(lab: Lab, n: Narrator) -> None:
 
 
 # ================================================ line 3: observability / RCA
+@scenario(
+    "kata",
+    1,
+    "安全容器：不可信代码跑进 Kata 轻量虚机，虚机的开销照样计入租户配额",
+    "外部合作方的代码要不要和自家研究员共用一个内核？隔离的代价由谁付？",
+)
+def kata(lab: Lab, n: Narrator) -> None:
+    n.step(
+        "research 接了一个外部合作方的 2x8 作业，指定 runtimeClassName: kata-qemu-nvidia-gpu；"
+        "quant 的 2x8 作业用默认 runc。"
+    )
+    lab.submit(TrainingJob("partner-ft", R, 2, 8, runtime_class=KATA))
+    lab.wait_snapshot(lambda s: s["partner-ft"].fully_running, "kata job running")
+    # Submitted second on purpose: a runc job can land on Kata nodes too, and
+    # if it takes rack-2 first the Kata job has nowhere to go (see the point).
+    lab.submit(TrainingJob("quant-ft", Q, 2, 8))
+    s = lab.wait_snapshot(
+        lambda s: s["partner-ft"].fully_running and s["quant-ft"].fully_running, "both running"
+    )
+    n.show(s)
+    kata_job, runc_job = s["partner-ft"], s["quant-ft"]
+    check(set(kata_job.racks) == {"rack-2"}, "kata pods only on nodes with Kata installed")
+    check(
+        _qty(kata_job.charged.get("cpu", "0")) == 2
+        and _qty(kata_job.charged.get("memory", "0")) == 4 * 2**30,
+        f"Kueue charges the VM overhead (1 CPU + 2Gi per pod): {kata_job.charged}",
+    )
+    check(
+        _qty(runc_job.charged.get("cpu", "0")) == 0,
+        f"runc pays no overhead: {runc_job.charged}",
+    )
+    n.point(
+        f"Kueue 记账：kata 作业 {kata_job.charged}，runc 作业 {runc_job.charged}。"
+        "容器本身没申请 CPU/内存，多出来的 2 CPU + 4Gi 是 RuntimeClass.overhead："
+        "每个 Pod 一个虚机（guest 内核 + kata-agent + QEMU），这笔钱记在用它的租户头上。"
+    )
+    n.point(
+        "RuntimeClass.scheduling.nodeSelector 把 Pod 限定在装了 Kata + VFIO 的 rack-2；"
+        "GPU 通过 VFIO 整卡直通，所以 MIG / 时间片共享都用不了，guest 里看到的 PCIe 拓扑也被拍平。"
+        "自家研究员继续用 runc：隔离是按租户的信任等级买的，不是全平台一刀切。"
+        "坑 1：Kueue 的拓扑感知准入在 Pod 创建之前就按 Job 模板选好了主机，看不到 RuntimeClass 的 nodeSelector，"
+        "会选到没装 Kata 的 rack-1，Pod 永远调度不上；所以平台提交时把 RuntimeClass 的 nodeSelector 抄进 Job 模板"
+        "（Lab.with_runtime_scheduling）。"
+        "坑 2：nodeSelector 只拦 kata 去别处，不拦 runc 占 Kata 节点；生产上要给 Kata 节点加污点，"
+        "RuntimeClass.scheduling.tolerations 自动带上容忍，或者在 Kueue 里给 Kata 节点单独一个 ResourceFlavor。"
+    )
+
+
 @scenario(
     "rayjob",
     3,
