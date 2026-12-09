@@ -5,7 +5,16 @@ from __future__ import annotations
 import pytest
 
 from miniai.k8s.objects import JobSpec, QueueMode, build_job, priority_tier
-from miniai.k8s.workloads import Admission, Topology, TrainingJob, build_training_job
+from miniai.k8s.workloads import (
+    POD_GROUP_LABEL,
+    SCHEDULER_NAME,
+    WORKLOAD_POD_GROUP,
+    Admission,
+    Topology,
+    TrainingJob,
+    build_gang_group,
+    build_training_job,
+)
 
 
 def test_gang_is_one_indexed_job() -> None:
@@ -89,3 +98,35 @@ def test_platform_priority_maps_to_workload_priority_class(value: int, tier: str
     assert priority_tier(value) == tier
     job = build_job(JobSpec("t1", "n", 1, priority=value), QueueMode.KUEUE, "miniai")
     assert job["metadata"]["labels"]["kueue.x-k8s.io/priority-class"] == f"miniai-{tier}"
+
+
+def test_coscheduling_job_targets_second_scheduler_with_pod_group() -> None:
+    job = TrainingJob("llm", "quant", replicas=4, gpus_per_replica=8)
+    body = build_training_job(job, Admission.COSCHEDULING)
+    tmpl = body["spec"]["template"]
+    assert body["spec"]["suspend"] is False
+    assert tmpl["spec"]["schedulerName"] == SCHEDULER_NAME
+    assert tmpl["metadata"]["labels"][POD_GROUP_LABEL] == "llm"
+    group = build_gang_group(job, Admission.COSCHEDULING)
+    assert group is not None
+    assert group["kind"] == "PodGroup"
+    assert group["spec"]["minMember"] == 4
+
+
+def test_workload_api_job_references_gang_workload() -> None:
+    job = TrainingJob("llm", "quant", replicas=3, gpus_per_replica=8)
+    body = build_training_job(job, Admission.WORKLOAD_API)
+    pod = body["spec"]["template"]["spec"]
+    assert "schedulerName" not in pod  # the stock scheduler's GangScheduling plugin
+    assert pod["workloadRef"] == {"name": "llm", "podGroup": WORKLOAD_POD_GROUP}
+    group = build_gang_group(job, Admission.WORKLOAD_API)
+    assert group is not None
+    assert group["apiVersion"] == "scheduling.k8s.io/v1alpha1"
+    assert group["spec"]["podGroups"] == [
+        {"name": WORKLOAD_POD_GROUP, "policy": {"gang": {"minCount": 3}}}
+    ]
+
+
+@pytest.mark.parametrize("admission", [Admission.KUEUE, Admission.NATIVE])
+def test_admission_and_native_need_no_group_object(admission: Admission) -> None:
+    assert build_gang_group(TrainingJob("x", "quant"), admission) is None

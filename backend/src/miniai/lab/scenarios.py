@@ -9,6 +9,7 @@ the live cluster state, and the point it makes.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -234,6 +235,85 @@ def native_preemption(lab: Lab, n: Narrator) -> None:
     )
 
 
+@scenario(
+    "gang-layers",
+    1,
+    "Gang 放在哪一层：调度层（Coscheduling / 1.35 原生 Workload）对比准入层（Kueue）",
+    "Kueue 已经有整作业准入了，Volcano、Coscheduling、K8s 1.35 的 Gang 又解决什么？代价是什么？",
+)
+def gang_layers(lab: Lab, n: Narrator) -> None:
+    apis = lab.gang_apis()
+    check(apis[Admission.WORKLOAD_API], "cluster lacks the Workload API (GenericWorkload gate)")
+    check(apis[Admission.COSCHEDULING], "cluster lacks the PodGroup CRD (scheduler-local.sh)")
+
+    def blocked_cluster() -> None:
+        lab.submit(
+            TrainingJob("busy", R, replicas=1, gpus_per_replica=8, node_name="h800-r1-n1"),
+            Admission.NATIVE,
+        )
+        lab.wait_snapshot(lambda s: s["busy"].fully_running, "one node busy")
+
+    n.step("h800-r1-n1 被一个 8 卡任务占着，只剩 3 台空机器 = 24 卡。提交一个 4x8 的作业。")
+    n.step(
+        "第一种：K8s 1.35 原生 Workload API（alpha）。Pod 带 workloadRef，默认调度器里的 GangScheduling 插件生效。"
+    )
+    blocked_cluster()
+    lab.submit(TrainingJob("llm-native-gang", Q, 4, 8), Admission.WORKLOAD_API)
+    s = lab.wait_snapshot(
+        lambda s: s["llm-native-gang"].reserved == 3 and s["llm-native-gang"].running == 0,
+        "3 pods reserved on nodes, none bound",
+    )
+    n.show(s)
+    check(s.wasted_gpus == 0, "scheduler-layer gang binds nothing until all 4 fit")
+    n.point(
+        "调度器给 3 个 Pod 找到了节点，但它们停在 Permit（WaitOnPermit）不绑定，凑不齐 4 个就一个都不跑，没有半个作业。"
+    )
+
+    n.step("这时另一个研究员提交一个 1x4 的小任务。表面上有 24 张卡空着。")
+    lab.submit(TrainingJob("notebook", R, 1, 4), Admission.NATIVE)
+    time.sleep(3)
+    s = lab.snapshot()
+    n.show(s)
+    check(s["notebook"].running == 0, "the waiting gang's reservation blocks the small job")
+    n.point(
+        "调度层 Gang 的代价：等待期间 3 台机器被预留（assume）在调度器缓存里，"
+        "24 张卡既没跑训练也不让别人用。1.35 alpha 的超时固定 5 分钟。Kueue 的排队作业连 Pod 都不建，不占任何东西。"
+    )
+    lab.delete("notebook", R)
+
+    n.step("占卡的任务结束，第 4 台机器空出来。")
+    lab.complete("busy", R)
+    s = lab.wait_snapshot(lambda s: s["llm-native-gang"].fully_running, "gang bound together")
+    n.show(s)
+
+    lab.reset()
+    n.step(
+        "第二种：scheduler-plugins 的 Coscheduling，编进我们自己的第二调度器 miniai-scheduler（PodGroup minMember=4）。"
+    )
+    blocked_cluster()
+    lab.submit(TrainingJob("llm-cosched", Q, 4, 8), Admission.COSCHEDULING)
+    s = lab.wait_snapshot(
+        lambda s: s["llm-cosched"].pending == 4 and s["llm-cosched"].queue_message,
+        "PodGroup waiting",
+    )
+    time.sleep(2)
+    s = lab.snapshot()
+    n.show(s)
+    check(s["llm-cosched"].running == 0, "Coscheduling binds nothing until minMember fit")
+    n.point(
+        "同样一个都不绑。区别：Coscheduling 是树外插件，要自己编译、部署第二个调度器，"
+        "超时（permitWaitingTimeSeconds）可配；超时后整组释放、退避重试，不会一直占着。"
+    )
+    lab.complete("busy", R)
+    s = lab.wait_snapshot(lambda s: s["llm-cosched"].fully_running, "PodGroup bound", timeout=90)
+    n.show(s)
+    n.point(
+        "结论：调度层 Gang 保证『放得下』（每个 Pod 都真的有节点），代价是等待时预留资源；"
+        "准入层（Kueue）只算配额、不占资源，但『放得下』要靠 TAS 或 waitForPodsReady 兜底。"
+        "生产上两层叠加：Kueue 管配额和排队，调度层管最后一步的原子绑定。"
+    )
+
+
 # ======================================================== line 2: topology
 @scenario(
     "topology",
@@ -280,6 +360,60 @@ def topology(lab: Lab, n: Narrator) -> None:
     n.point(
         "两个 worker 都落在 rack-2。Kueue TAS 在准入时就按 block/rack/host 选好域，"
         "再把 nodeSelector 注入 Pod，kube-scheduler 只在域内选机器。"
+    )
+
+
+@scenario(
+    "rack-packing",
+    2,
+    "调度器插件 GangTopology：同一作业收拢到一个机柜，给大作业留整机",
+    "默认调度器选机器时看不看 GPU？一个作业的 Pod 散在各处有什么代价？",
+)
+def rack_packing(lab: Lab, n: Narrator) -> None:
+    def setup() -> None:
+        lab.submit(
+            TrainingJob("busy-4", R, replicas=1, gpus_per_replica=4, node_name="h800-r1-n1"),
+            Admission.NATIVE,
+        )
+        lab.wait_snapshot(lambda s: s["busy-4"].fully_running, "r1-n1 half used")
+
+    n.step("h800-r1-n1 已有一个 4 卡任务。提交一个 3x4 的数据并行作业，再提交一个 2x8 的大作业。")
+    n.step("第一轮：默认 kube-scheduler。")
+    setup()
+    lab.submit(TrainingJob("ddp", Q, 3, 4), Admission.NATIVE)
+    s = lab.wait_snapshot(lambda s: s["ddp"].fully_running, "ddp running")
+    ddp_nodes, ddp_racks = len(set(s["ddp"].nodes)), len(set(s["ddp"].racks))
+    lab.submit(TrainingJob("big", Q, 2, 8), Admission.NATIVE)
+    time.sleep(3)
+    s = lab.snapshot()
+    n.show(s)
+    lucky = s["big"].fully_running
+    n.point(
+        f"这一次 ddp 落在 {ddp_nodes} 台机器、{ddp_racks} 个机柜，2x8 大作业"
+        + ("碰巧放下了。" if lucky else "凑不出两台整机，放不下。")
+        + "关键是『碰巧』：默认 NodeResourcesFit 只按 cpu/memory 打分，nvidia.com/gpu 不参与，"
+        "GPU 落在哪台机器、哪个机柜基本靠运气（Go 回放测试里统计了 1000 次）。"
+    )
+    lab.reset()
+    n.step("第二轮：同样的负载交给 miniai-scheduler（Coscheduling + GangTopology 打分插件）。")
+    setup()
+    lab.submit(TrainingJob("ddp", Q, 3, 4), Admission.COSCHEDULING)
+    s = lab.wait_snapshot(lambda s: s["ddp"].fully_running, "ddp running", timeout=90)
+    check(
+        set(s["ddp"].racks) == {"rack-1"},
+        f"GangTopology keeps the gang in one rack: {s['ddp'].nodes}",
+    )
+    lab.submit(TrainingJob("big", Q, 2, 8), Admission.COSCHEDULING)
+    s = lab.wait_snapshot(lambda s: s["big"].fully_running, "big job fits", timeout=90)
+    n.show(s)
+    check(set(s["big"].racks) == {"rack-2"}, "the big job gets the whole free rack")
+    n.point(
+        "GangTopology 先选『正好装得下整个作业的最紧的机柜』（rack-1 剩 12 卡 = 需求 12 卡），"
+        "再在柜内装箱（先填满 r1-n1）。整个 rack-2 留给了 2x8 大作业，两个作业都不跨机柜。"
+    )
+    n.point(
+        "为什么是 Score 不是 Filter：同机柜是偏好，不是正确性条件；硬约束交给 Kueue TAS 的 required。"
+        "插件逻辑是纯函数（scheduler/pkg/gangtopology/score.go），Go 单测覆盖。"
     )
 
 

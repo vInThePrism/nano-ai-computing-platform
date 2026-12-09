@@ -62,8 +62,23 @@ Priority = Literal["low", "normal", "high"]
 
 
 class Admission(StrEnum):
+    """Where the all-or-nothing decision for a gang is made."""
+
     KUEUE = "kueue"
+    """Admission layer: Kueue un-suspends the whole Job once quota (and TAS) fit."""
     NATIVE = "native"
+    """Nowhere: kube-scheduler places pods one by one (the contrast)."""
+    COSCHEDULING = "coscheduling"
+    """Scheduler layer, out-of-tree: miniai-scheduler (Coscheduling Permit +
+    GangTopology Score) binds the PodGroup together or not at all."""
+    WORKLOAD_API = "workload-api"
+    """Scheduler layer, in-tree: Kubernetes 1.35 alpha Workload API +
+    GangScheduling plugin of the stock kube-scheduler."""
+
+
+SCHEDULER_NAME = "miniai-scheduler"
+POD_GROUP_LABEL = "scheduling.x-k8s.io/pod-group"
+WORKLOAD_POD_GROUP = "workers"
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,10 +173,15 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
             k, v = job.topology.annotation()
             pod_annotations[k] = v
     else:
-        # Native: kube-scheduler only knows pod priority.
+        # Not queued by Kueue: kube-scheduler only knows pod priority.
         pod_spec["priorityClassName"] = (
             "miniai-pod-high" if job.priority == "high" else "miniai-pod-low"
         )
+    if admission is Admission.COSCHEDULING:
+        pod_spec["schedulerName"] = SCHEDULER_NAME
+        pod_labels[POD_GROUP_LABEL] = job.name
+    elif admission is Admission.WORKLOAD_API:
+        pod_spec["workloadRef"] = {"name": job.name, "podGroup": WORKLOAD_POD_GROUP}
 
     return {
         "apiVersion": "batch/v1",
@@ -183,3 +203,32 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
             },
         },
     }
+
+
+def build_gang_group(job: TrainingJob, admission: Admission) -> dict[str, Any] | None:
+    """The object that tells a scheduler-layer gang how many pods to wait for.
+
+    Kueue needs none (the suspended Job *is* the gang); the two scheduler-layer
+    implementations each need their own group object, created next to the Job.
+    """
+    labels = {L_MANAGED: MANAGER, L_JOB: job.name, L_TENANT: job.tenant}
+    meta = {"name": job.name, "namespace": job.namespace, "labels": labels}
+    if admission is Admission.COSCHEDULING:
+        return {
+            "apiVersion": "scheduling.x-k8s.io/v1alpha1",
+            "kind": "PodGroup",
+            "metadata": meta,
+            "spec": {"minMember": job.replicas},
+        }
+    if admission is Admission.WORKLOAD_API:
+        return {
+            "apiVersion": "scheduling.k8s.io/v1alpha1",
+            "kind": "Workload",
+            "metadata": meta,
+            "spec": {
+                "podGroups": [
+                    {"name": WORKLOAD_POD_GROUP, "policy": {"gang": {"minCount": job.replicas}}}
+                ]
+            },
+        }
+    return None

@@ -26,14 +26,20 @@ from miniai.k8s.workloads import (
     LEVELS,
     Admission,
     TrainingJob,
+    build_gang_group,
     build_training_job,
 )
 
 KUEUE = ("kueue.x-k8s.io", "v1beta2")
 DRA = ("resource.k8s.io", "v1")
+POD_GROUPS = ("scheduling.x-k8s.io", "v1alpha1", "podgroups")
+"""scheduler-plugins Coscheduling (installed by deploy/cluster/scheduler-local.sh)."""
+GANG_WORKLOADS = ("scheduling.k8s.io", "v1alpha1", "workloads")
+"""Kubernetes 1.35 alpha Workload API (GenericWorkload feature gate)."""
 TEMP = "miniai.io/lab-temp=true"
 TENANTS = ("research", "quant")
 SELECTOR = f"{L_MANAGED}={MANAGER},{L_KIND}=training"
+SELECTOR_GROUP = f"{L_MANAGED}={MANAGER},{L_JOB}"
 
 
 class ScenarioFailed(AssertionError):
@@ -65,6 +71,8 @@ class JobView:
     suspended: bool
     running: int = 0
     pending: int = 0
+    reserved: int = 0
+    """Pending pods a scheduler already picked a node for (waiting in Permit)."""
     nodes: list[str] = field(default_factory=list)
     racks: list[str] = field(default_factory=list)
     admitted: bool = False
@@ -140,7 +148,8 @@ class Snapshot:
                     j.priority or "-",
                     f"{j.replicas}x{j.gpus_per_replica or 'DRA'}",
                     j.state,
-                    f"{j.running}/{j.replicas}",
+                    f"{j.running}/{j.replicas}"
+                    + (f" ({j.reserved} reserved)" if j.reserved else ""),
                     ",".join(sorted(set(j.racks))) or "-",
                     note,
                 )
@@ -185,6 +194,14 @@ class Lab:
             self.custom.delete_collection_namespaced_custom_object(
                 *DRA, f"team-{t}", "resourceclaimtemplates", label_selector=TEMP
             )
+            for group, version, plural in (POD_GROUPS, GANG_WORKLOADS):
+                try:
+                    self.custom.delete_collection_namespaced_custom_object(
+                        group, version, f"team-{t}", plural, label_selector=SELECTOR_GROUP
+                    )
+                except ApiException as e:  # API not installed on this cluster
+                    if e.status != 404:
+                        raise
 
     # ------------------------------------------------------------------ DRA
     def claim_template(self, tenant: str, name: str, requests: list[dict[str, Any]]) -> None:
@@ -241,8 +258,30 @@ class Lab:
         return out
 
     def submit(self, job: TrainingJob, admission: Admission = Admission.KUEUE) -> None:
+        if group := build_gang_group(job, admission):
+            # Group first: a pod that arrives before its group is scheduled alone.
+            api = GANG_WORKLOADS if admission is Admission.WORKLOAD_API else POD_GROUPS
+            self.custom.create_namespaced_custom_object(
+                api[0], api[1], job.namespace, api[2], group
+            )
+        # Raw JSON through the generic path (/apis/batch/v1/...): the typed client
+        # model rejects fields newer than the client (pod.spec.workloadRef, 1.35).
         body = build_training_job(job, admission)
-        self.batch.create_namespaced_job(job.namespace, body)  # type: ignore[arg-type]
+        self.custom.create_namespaced_custom_object("batch", "v1", job.namespace, "jobs", body)
+
+    def gang_apis(self) -> dict[Admission, bool]:
+        """Which scheduler-layer gang implementations this cluster offers."""
+        out = {}
+        for adm, (group, version, plural) in (
+            (Admission.COSCHEDULING, POD_GROUPS),
+            (Admission.WORKLOAD_API, GANG_WORKLOADS),
+        ):
+            try:
+                self.custom.list_cluster_custom_object(group, version, plural, limit=1)
+                out[adm] = True
+            except ApiException:
+                out[adm] = False
+        return out
 
     def complete(self, name: str, tenant: str) -> None:
         """Simulate the training finishing: KWOK marks every rank Succeeded."""
@@ -350,6 +389,8 @@ class Lab:
                 used[node] = used.get(node, 0) + pv.gpus_per_replica
             else:
                 pv.pending += 1
+                if p.get("status", {}).get("nominatedNodeName"):
+                    pv.reserved += 1
                 for c in p.get("status", {}).get("conditions") or []:
                     if c["type"] == "PodScheduled" and c.get("message") and not pv.queue_message:
                         pv.queue_message = c["message"]
