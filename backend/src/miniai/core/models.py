@@ -42,6 +42,8 @@ class Node:
     name: str
     gpus: int
     gpu_model: str = "generic"
+    gpu_topology: str | None = None
+    """Key into core.gputopo.TOPOLOGIES; None = treat GPUs as interchangeable."""
 
     def __post_init__(self) -> None:
         if self.gpus <= 0:
