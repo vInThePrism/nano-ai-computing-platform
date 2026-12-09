@@ -10,7 +10,7 @@ WITH_KUEUE=1
 [[ "${1:-}" == "--no-kueue" ]] && WITH_KUEUE=0
 
 if ! kind get clusters | grep -qx "$CLUSTER_NAME"; then
-  kind create cluster --name "$CLUSTER_NAME" --image "$KIND_NODE_IMAGE" --wait 120s
+  kind create cluster --name "$CLUSTER_NAME" --image "$KIND_NODE_IMAGE" --config kind-config.yaml --wait 120s
 fi
 kubectl config use-context "kind-$CLUSTER_NAME"
 
@@ -46,6 +46,12 @@ print(json.dumps(cm))' | kubectl apply -f -
   for i in {1..30}; do kubectl apply -f kueue/queues.yaml && break; sleep 5; done
   echo ">> scheduling lab (4 x 8 H800 in 2 racks, 2 tenants)"
   lab/up.sh
+  if command -v go >/dev/null; then
+    echo ">> miniai-scheduler (Coscheduling + GangTopology) as a second scheduler"
+    ./scheduler-local.sh
+  else
+    echo ">> go not found: skipping miniai-scheduler (gang-layers / rack-packing scenarios need it)"
+  fi
 fi
 
 kubectl get nodes -L nvidia.com/gpu.product -o wide
