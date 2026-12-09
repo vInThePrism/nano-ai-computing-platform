@@ -627,6 +627,55 @@ def dra(lab: Lab, n: Narrator) -> None:
 
 # ================================================ line 3: observability / RCA
 @scenario(
+    "rayjob",
+    3,
+    "框架接入：KubeRay 的 RayJob 和 Indexed Job 走同一个队列、同一份配额、同一套抢占",
+    "平台要不要自己实现分布式训练框架？PyTorchJob / RayJob 怎么接进来？",
+)
+def rayjob(lab: Lab, n: Narrator) -> None:
+    check(lab.has_kuberay(), "KubeRay CRDs not installed (deploy/cluster/kuberay-local.sh)")
+    n.step(
+        "quant 用 Ray 做超参搜索：提交一个 RayJob（1 个 CPU head + 2 个 8 卡 worker），低优先级。"
+    )
+    lab.submit_ray(TrainingJob("ray-sweep", Q, replicas=2, gpus_per_replica=8, priority="low"))
+    s = lab.wait_snapshot(lambda s: s["ray-sweep"].fully_running, "RayCluster up")
+    n.show(s)
+    check(s["ray-sweep"].gpus_held == 16, "head holds no GPU, 2 workers hold 16")
+    n.point(
+        "Kueue 把 head 和 worker 组当成同一个 Workload 的两个 PodSet，一次性准入；"
+        "RayJob 和 Indexed Job 用的是同一个 LocalQueue（gpu）、同一份 quant 配额。"
+    )
+
+    n.step("research 占满自己的 16 卡；quant 又来了一个高优先级 2x8 的 Indexed Job。")
+    lab.submit(TrainingJob("pretrain", R, 2, 8))
+    lab.wait_snapshot(lambda s: s["pretrain"].fully_running, "research uses its nominal quota")
+    lab.submit(TrainingJob("risk-urgent", Q, 2, 8, priority="high"))
+    s = lab.wait_snapshot(
+        lambda s: s["risk-urgent"].fully_running and s["ray-sweep"].running == 0,
+        "the RayJob is preempted as a whole",
+    )
+    n.show(s)
+    ray = s["ray-sweep"]
+    check(ray.state == "Queued" and ray.pending == 0, "the whole RayJob is suspended, no pods")
+    check(s.wasted_gpus == 0, "no partial Ray cluster left behind")
+    n.point(
+        "抢占的单位是整个 RayJob：Kueue 把 RayJob 设为 suspend，"
+        "KubeRay 删掉整个 RayCluster，head 和 worker 一起走，不会留下没有 head 的 worker。"
+    )
+
+    n.step("高优先级作业结束。")
+    lab.complete("risk-urgent", Q)
+    s = lab.wait_snapshot(lambda s: s["ray-sweep"].fully_running, "RayJob re-admitted")
+    n.show(s)
+    n.point(
+        "RayJob 被重新准入，KubeRay 重建集群。踩到的坑：InteractiveMode 下 RayJob 停在 Waiting 时 KubeRay 不理会 suspend，"
+        "Kueue 抢不动它；所以平台提交时就带上 jobId，让它进入 Running。"
+        "平台不重写分布式框架，只做统一的队列、配额、抢占和可观测层；"
+        "PyTorchJob、JobSet、TrainJob 走的是同一条路（deploy/cluster/kueue/config-extra.yaml 里的 integrations）。"
+    )
+
+
+@scenario(
     "gpu-fault",
     3,
     "硬件故障到作业的证据链：XID 79 → 污点驱逐 → rank 重建 → 根因报告",

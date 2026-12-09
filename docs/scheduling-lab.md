@@ -63,8 +63,8 @@ Cohort "lab"
 
 | 讲法 | 演示 | 代码 | 证据 |
 |---|---|---|---|
+| 平台不重写框架：RayJob 和 Indexed Job 共用队列、配额、抢占 | `DEMO=rayjob` | `build_ray_job()`，`deploy/cluster/kuberay-local.sh`，ADR-0014 | head(CPU)+2x8 worker 一次准入；高优先级到来时整个 RayJob 被挂起、RayCluster 整体删除；结束后重新准入 |
 | OpenAPI 生成 SDK / CLI | `sdk/python/miniai-cli/smoke.sh` | `sdk/python/`，`make sdk` | CI 检查 SDK 无漂移；生成的 SDK 抓到了一个返回非 problem+json 的路由 |
-| 平台不重写分布式训练，统一收口到 Kueue | （讲解）| `kueue/config-extra.yaml` 打开 JobSet / PyTorchJob / TrainJob / RayJob 集成 | 同一队列、配额、抢占规则适用于任何框架 |
 | 统一身份模型 tenant → task → pod → node → gpu_uuid | `DEMO=gpu-fault` | `lab/observability.py` | 注入 XID 79 → 污点驱逐 → rank 在健康节点重建 → 报告给出 `ROOT CAUSE: GPU-h800-r1-n1-3 ... XID 79` |
 | 为什么排队、谁抢占了谁、每段多久 | `DEMO=why-queued`；CLI `miniai why` / `miniai timeline` | `diagnose()`，`timeline()` | Kueue 只给抢占者的 UID，平台解析为 `quant/alpha-sweep` |
 

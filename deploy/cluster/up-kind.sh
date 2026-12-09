@@ -39,8 +39,10 @@ cm["data"][key] = yaml.safe_dump(cfg)
 for k in ("resourceVersion", "uid", "creationTimestamp", "managedFields"):
     cm["metadata"].pop(k, None)
 print(json.dumps(cm))' | kubectl apply -f -
-  # Must exist before Kueue (re)starts, or it skips the ProvisioningRequest check.
+  # Must exist before Kueue (re)starts, or it skips the ProvisioningRequest check
+  # and the RayJob integration.
   kubectl apply --server-side -f autoscaling/provisioningrequest-crd.yaml
+  if command -v go >/dev/null; then ./kuberay-local.sh; fi
   kubectl -n kueue-system rollout restart deployment/kueue-controller-manager
   kubectl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=300s
   kubectl apply -f priorities.yaml

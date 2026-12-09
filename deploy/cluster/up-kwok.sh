@@ -7,6 +7,7 @@
 #   deploy/cluster/up-kwok.sh --full     + Kueue as a local process (kueue-local.sh)
 #                                        + the scheduling lab (lab/up.sh)
 #                                        + miniai-scheduler (scheduler-local.sh)
+#                                        + KubeRay operator (kuberay-local.sh)
 #
 # Requires: kwokctl, kubectl (+ go, openssl, python3 for --full).
 set -euo pipefail
@@ -19,6 +20,7 @@ kubectl config use-context "kwok-$CLUSTER_NAME"
 kubectl apply -f gpu-nodes.yaml
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
 if [[ "${1:-}" == "--full" ]]; then
+  ./kuberay-local.sh   # before Kueue: it enables the RayJob integration only if the CRDs exist
   ./kueue-local.sh
   kubectl apply -f kueue/queues.yaml
   lab/up.sh

@@ -8,6 +8,7 @@ asserts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections.abc import Callable, Iterable
@@ -27,6 +28,7 @@ from miniai.k8s.workloads import (
     Admission,
     TrainingJob,
     build_gang_group,
+    build_ray_job,
     build_training_job,
 )
 
@@ -34,6 +36,7 @@ KUEUE = ("kueue.x-k8s.io", "v1beta2")
 DRA = ("resource.k8s.io", "v1")
 POD_GROUPS = ("scheduling.x-k8s.io", "v1alpha1", "podgroups")
 """scheduler-plugins Coscheduling (installed by deploy/cluster/scheduler-local.sh)."""
+RAY = ("ray.io", "v1", "rayjobs")
 GANG_WORKLOADS = ("scheduling.k8s.io", "v1alpha1", "workloads")
 """Kubernetes 1.35 alpha Workload API (GenericWorkload feature gate)."""
 TEMP = "miniai.io/lab-temp=true"
@@ -71,6 +74,9 @@ class JobView:
     suspended: bool
     running: int = 0
     pending: int = 0
+    held: int = 0
+    """GPUs held by running pods (summed per pod: a Ray head holds none)."""
+    kind: str = "Job"
     reserved: int = 0
     """Pending pods a scheduler already picked a node for (waiting in Permit)."""
     nodes: list[str] = field(default_factory=list)
@@ -88,7 +94,7 @@ class JobView:
 
     @property
     def gpus_held(self) -> int:
-        return self.running * self.gpus_per_replica
+        return self.held
 
     @property
     def fully_running(self) -> bool:
@@ -187,8 +193,14 @@ class Lab:
             self.batch.delete_collection_namespaced_job(
                 f"team-{t}", label_selector=SELECTOR, propagation_policy="Background"
             )
+            with contextlib.suppress(ApiException):  # KubeRay not installed
+                self.custom.delete_collection_namespaced_custom_object(
+                    RAY[0], RAY[1], f"team-{t}", RAY[2], label_selector=SELECTOR
+                )
         self.wait_for(
-            lambda: not self._pods() and not self._jobs(), "lab is empty", timeout=timeout
+            lambda: not self._pods() and not self._jobs() and not self._rayjobs(),
+            "lab is empty",
+            timeout=timeout,
         )
         # cloud burst nodes bought by the elastic scenario (miniai.lab.autoscaler)
         self.core.delete_collection_node(label_selector="miniai.io/pool=elastic")
@@ -271,6 +283,20 @@ class Lab:
         body = build_training_job(job, admission)
         self.custom.create_namespaced_custom_object("batch", "v1", job.namespace, "jobs", body)
 
+    def submit_ray(self, job: TrainingJob) -> None:
+        """The same gang as a KubeRay RayJob, always through Kueue."""
+        r = RAY
+        self.custom.create_namespaced_custom_object(
+            r[0], r[1], job.namespace, r[2], build_ray_job(job)
+        )
+
+    def has_kuberay(self) -> bool:
+        try:
+            self.custom.list_cluster_custom_object(*RAY, limit=1)
+            return True
+        except ApiException:
+            return False
+
     def gang_apis(self) -> dict[Admission, bool]:
         """Which scheduler-layer gang implementations this cluster offers."""
         out = {}
@@ -323,6 +349,23 @@ class Lab:
             out += self._items(self.batch.list_namespaced_job, f"team-{t}", label_selector=SELECTOR)
         return out
 
+    def _rayjobs(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for t in TENANTS:
+            try:
+                out += self._items(
+                    self.custom.list_namespaced_custom_object,
+                    RAY[0],
+                    RAY[1],
+                    f"team-{t}",
+                    RAY[2],
+                    label_selector=SELECTOR,
+                )
+            except ApiException as e:  # KubeRay not installed
+                if e.status != 404:
+                    raise
+        return out
+
     def _pods(self, extra: str = "", tenant: str | None = None) -> list[dict[str, Any]]:
         sel = SELECTOR + ("," + extra if extra else "")
         out = []
@@ -373,6 +416,22 @@ class Lab:
             if w := wls.get(f"{tenant}/{v.name}"):
                 _apply_workload(v, w)
             jobs[v.name] = v
+        for rj in self._rayjobs():
+            md, spec = rj["metadata"], rj["spec"]
+            tenant = md["labels"][L_TENANT]
+            groups = spec["rayClusterSpec"]["workerGroupSpecs"]
+            v = JobView(
+                name=md["name"],
+                tenant=tenant,
+                replicas=1 + sum(int(g.get("replicas", 0)) for g in groups),
+                gpus_per_replica=gpu_request(groups[0]["template"]) if groups else 0,
+                suspended=bool(spec.get("suspend")),
+                priority=md["labels"].get("kueue.x-k8s.io/priority-class"),
+                kind="RayJob",
+            )
+            if w := wls.get(f"{tenant}/{v.name}"):
+                _apply_workload(v, w)
+            jobs[v.name] = v
         for p in self._pods():
             pv = jobs.get(p["metadata"]["labels"].get(L_JOB, ""))
             if pv is None or p["metadata"].get("deletionTimestamp"):
@@ -385,10 +444,12 @@ class Lab:
             if phase == "Failed":
                 continue
             if node and phase == "Running":
+                gpus = gpu_request(p)
                 pv.running += 1
+                pv.held += gpus
                 pv.nodes.append(node)
                 pv.racks.append(rack.get(node, "?"))
-                used[node] = used.get(node, 0) + pv.gpus_per_replica
+                used[node] = used.get(node, 0) + gpus
             else:
                 pv.pending += 1
                 if p.get("status", {}).get("nominatedNodeName"):

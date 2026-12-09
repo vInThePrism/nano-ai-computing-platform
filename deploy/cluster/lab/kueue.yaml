@@ -58,10 +58,14 @@ spec:
     reclaimWithinCohort: Any
     withinClusterQueue: LowerPriority
   resourceGroups:
-  - coveredResources: ["nvidia.com/gpu"]
+  # cpu/memory too: framework jobs (RayJob head, PyTorchJob master) ask for
+  # them, and an uncovered resource makes Kueue refuse the whole workload.
+  - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
     flavors:
     - name: h800
       resources:
+      - {name: cpu, nominalQuota: 256, borrowingLimit: 256}
+      - {name: memory, nominalQuota: 4Ti, borrowingLimit: 4Ti}
       - {name: nvidia.com/gpu, nominalQuota: 16, borrowingLimit: 16}
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
@@ -77,10 +81,14 @@ spec:
     reclaimWithinCohort: Any
     withinClusterQueue: LowerPriority
   resourceGroups:
-  - coveredResources: ["nvidia.com/gpu"]
+  # cpu/memory too: framework jobs (RayJob head, PyTorchJob master) ask for
+  # them, and an uncovered resource makes Kueue refuse the whole workload.
+  - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
     flavors:
     - name: h800
       resources:
+      - {name: cpu, nominalQuota: 256, borrowingLimit: 256}
+      - {name: memory, nominalQuota: 4Ti, borrowingLimit: 4Ti}
       - {name: nvidia.com/gpu, nominalQuota: 16, borrowingLimit: 16}
 ---
 apiVersion: v1

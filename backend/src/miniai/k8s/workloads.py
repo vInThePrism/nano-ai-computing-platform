@@ -244,3 +244,81 @@ def build_gang_group(job: TrainingJob, admission: Admission) -> dict[str, Any] |
             },
         }
     return None
+
+
+RAY_IMAGE = "rayproject/ray:2.52.0"
+
+
+def build_ray_job(job: TrainingJob) -> dict[str, Any]:
+    """The same gang as a KubeRay RayJob: 1 CPU head + ``replicas`` GPU workers.
+
+    Kueue integrates RayJob natively: the head and the worker group become two
+    PodSets of *one* Workload, admitted, charged and preempted together. When
+    Kueue suspends the RayJob, KubeRay deletes the whole RayCluster.
+    InteractiveMode: no submitter pod (the lab has no real Ray head to submit
+    to); K8sJobMode would add one.
+    """
+    labels = {
+        L_MANAGED: MANAGER,
+        L_JOB: job.name,
+        L_TENANT: job.tenant,
+        L_KIND: "training",
+        **job.labels,
+    }
+
+    def template(container: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "metadata": {"labels": dict(labels)},
+            "spec": {
+                "containers": [container],
+                "nodeSelector": {POOL_LABEL: job.pool},
+                "tolerations": pool_tolerations(job.pool),
+            },
+        }
+
+    head = {
+        "name": "ray-head",
+        "image": RAY_IMAGE,
+        "resources": {"requests": {"cpu": "4", "memory": "16Gi"}},
+    }
+    worker = {
+        "name": "ray-worker",
+        "image": RAY_IMAGE,
+        "resources": {"limits": {GPU: str(job.gpus_per_replica)}},
+    }
+    return {
+        "apiVersion": "ray.io/v1",
+        "kind": "RayJob",
+        "metadata": {
+            "name": job.name,
+            "namespace": job.namespace,
+            "labels": {
+                **labels,
+                KUEUE_QUEUE: POOL_QUEUE[job.pool],
+                KUEUE_PRIORITY: f"miniai-{job.priority}",
+            },
+        },
+        "spec": {
+            "suspend": True,
+            "submissionMode": "InteractiveMode",
+            # The id the user passes to `ray job submit --submission-id`. Set up
+            # front so KubeRay goes Waiting -> Running: in Waiting it ignores
+            # spec.suspend, so Kueue could not preempt it (KubeRay 1.8).
+            "jobId": f"{job.name}-1",
+            # Kueue requires it: a finished job must give its GPUs back.
+            "shutdownAfterJobFinishes": True,
+            "rayClusterSpec": {
+                "headGroupSpec": {"rayStartParams": {}, "template": template(head)},
+                "workerGroupSpecs": [
+                    {
+                        "groupName": "gpu",
+                        "replicas": job.replicas,
+                        "minReplicas": job.replicas,
+                        "maxReplicas": job.replicas,
+                        "rayStartParams": {},
+                        "template": template(worker),
+                    }
+                ],
+            },
+        },
+    }

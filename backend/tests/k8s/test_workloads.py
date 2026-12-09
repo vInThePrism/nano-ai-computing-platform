@@ -13,6 +13,7 @@ from miniai.k8s.workloads import (
     Topology,
     TrainingJob,
     build_gang_group,
+    build_ray_job,
     build_training_job,
 )
 
@@ -143,3 +144,20 @@ def test_elastic_pool_uses_burst_queue_and_pool_selector() -> None:
         "value": "elastic",
         "effect": "NoSchedule",
     } in pod["tolerations"]
+
+
+def test_ray_job_is_one_kueue_workload_with_head_and_gpu_workers() -> None:
+    body = build_ray_job(TrainingJob("sweep", "quant", replicas=2, gpus_per_replica=8))
+    spec = body["spec"]
+    assert body["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "gpu"
+    assert spec["suspend"] is True  # Kueue un-suspends it on admission
+    assert spec["shutdownAfterJobFinishes"] is True  # required by Kueue's webhook
+    assert spec["jobId"]  # leaves Waiting, where KubeRay ignores suspend
+    cluster = spec["rayClusterSpec"]
+    head = cluster["headGroupSpec"]["template"]["spec"]["containers"][0]
+    assert "nvidia.com/gpu" not in head["resources"].get("limits", {})
+    (workers,) = cluster["workerGroupSpecs"]
+    assert workers["replicas"] == workers["minReplicas"] == workers["maxReplicas"] == 2
+    w = workers["template"]["spec"]["containers"][0]
+    assert w["resources"]["limits"]["nvidia.com/gpu"] == "8"
+    assert workers["template"]["metadata"]["labels"]["miniai.io/job"] == "sweep"
