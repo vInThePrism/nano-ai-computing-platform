@@ -68,7 +68,12 @@ jobs:
         with:
           cluster_name: miniai
           node_image: kindest/node:v1.35.0
+          config: deploy/cluster/kind-config.yaml
       - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: scheduler/go.mod
+          cache-dependency-path: scheduler/go.sum
       - run: deploy/cluster/up-kind.sh
       - run: cd backend && uv sync --locked --all-extras
       - name: e2e (3 queue modes) + lab scenarios (gang, cohort, preemption, TAS, DRA, GPU fault)
@@ -99,11 +104,29 @@ jobs:
         if: failure()
         run: |
           kubectl get nodes,pods,jobs -A -o wide
-          kubectl get workloads,clusterqueues -A || true
+          kubectl get workloads.kueue.x-k8s.io,clusterqueues,podgroups -A || true
+          kubectl get workloads.scheduling.k8s.io -A || true
+          tail -100 ~/.cache/miniai-scheduler/scheduler.log || true
           kubectl get resourceclaims -A -o wide || true
           cat /tmp/miniai-cli-smoke.log || true
           kubectl -n kueue-system logs deploy/kueue-controller-manager --tail=100 || true
           kubectl -n miniai logs deploy/backend --tail=100 || true
+
+  scheduler-plugin:
+    name: miniai-scheduler plugin (Go, unit + replay)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scheduler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: scheduler/go.mod
+          cache-dependency-path: scheduler/go.sum
+      - run: go vet ./...
+      - run: go test -v ./...
+      - run: go build ./cmd/miniai-scheduler
 
   controller-go:
     name: GPUTask controller (Go, envtest)
