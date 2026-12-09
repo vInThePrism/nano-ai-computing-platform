@@ -19,7 +19,7 @@
 - [测试](#测试)
 - [仓库结构](#仓库结构)
 - [已知限制](#已知限制)
-- 其他文档：[Kubernetes 设计说明（任务四）](docs/kubernetes.md) · [AI 使用说明](docs/ai-usage.md) · [ADR 索引](docs/adr/README.md) · [开发约定](CONTRIBUTING.md)
+- 其他文档：[调度实验室：讲解 ↔ 代码 ↔ 演示](docs/scheduling-lab.md) · [Kubernetes 设计说明（任务四）](docs/kubernetes.md) · [AI 使用说明](docs/ai-usage.md) · [ADR 索引](docs/adr/README.md) · [开发约定](CONTRIBUTING.md)
 
 ## 功能一览
 
@@ -36,6 +36,8 @@
 | 方向 C：Controller | `GPUTask` CRD，**Go（kubebuilder）和 Python（kopf）两种实现**（[ADR-0007](docs/adr/0007-gputask-controller.md)） |
 | 方向 C：节点故障 | `podFailurePolicy` + 平台重新排队，实测删除节点后任务约 35 秒在另一节点恢复（[ADR-0008](docs/adr/0008-deployment-and-operations.md)） |
 | 方向 C：监控 | `/healthz`、`/readyz`、`/metrics`（HTTP 指标 + GPU 分配、队列等待等领域指标） |
+| **调度实验室** | 4×8 H800、2 机柜、2 租户 Cohort 的模拟集群上，9 个可运行、可演示的场景：Gang 死锁 vs 整作业准入、Cohort 借用与收回、整作业抢占 vs 原生 Pod 级抢占、机柜级拓扑准入（Kueue TAS）、机内 NVLink 选卡回放实验、DRA（GPU + RDMA 网卡同 PCIe Root）、XID 故障到作业的根因报告、抢占者反查（[讲解对照](docs/scheduling-lab.md)，ADR [0009](docs/adr/0009-gang-quota-preemption.md) / [0010](docs/adr/0010-topology-and-dra.md) / [0011](docs/adr/0011-observability-and-sdk.md)） |
+| 训练作业 API / SDK / CLI | `/api/v1/training-jobs`（提交、列表、诊断、时间线）+ dcgm 格式指标；Python SDK 从 OpenAPI 生成，`miniai` CLI（[sdk/python](sdk/python/README.md)） |
 | 顺带：方向 A | 两种并发模型（单写者锁 / 数据库事务，后者支持多副本），SQLite 持久化，重启后恢复（[ADR-0004](docs/adr/0004-concurrency-and-persistence.md)） |
 
 ## 架构
@@ -146,7 +148,9 @@ kubectl -n miniai get gputasks                    # NAME  GPUS  PHASE  NODE ...
 # 或者用 Python 实现：cd backend && uv run --extra controller kopf run -m miniai.controller.gputask_kopf -n miniai
 ```
 
-没有 Docker？`make cluster-up-lite` 用 KWOK 的二进制控制面在本机起一个集群（不含 Kueue）。`make cluster-down` 清理。
+调度实验室演示：`make demo`（全部场景）或 `make demo DEMO=gang PAUSE=1`（单个场景、每步停顿），讲解对照见 [docs/scheduling-lab.md](docs/scheduling-lab.md)。
+
+没有 Docker？`make cluster-up-lite` 用 KWOK 的二进制控制面在本机起一个集群，Kueue 从源码编译后作为本地进程运行，并装好调度实验室。`make cluster-down` 清理。
 
 ## 测试
 
