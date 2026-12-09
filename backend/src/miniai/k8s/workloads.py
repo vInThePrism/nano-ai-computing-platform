@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
-from .objects import DOMAIN, GPU, KUEUE_QUEUE, L_MANAGED, MANAGER
+from .objects import DOMAIN, GPU, KUEUE_QUEUE, L_MANAGED, MANAGER, POD_FAILURE_POLICY
 
 L_JOB = f"{DOMAIN}/job"
 L_TENANT = f"{DOMAIN}/tenant"
@@ -96,6 +96,8 @@ class TrainingJob:
     """Simulated run time (KWOK finishes the pods). None: until completed."""
     resource_claim_template: str | None = None
     """DRA: request devices through a ResourceClaimTemplate instead of a GPU count."""
+    node_name: str | None = None
+    """Pin to one node (lab scenarios use it to create fragmentation on purpose)."""
     runtime_class: str | None = None
     """e.g. "kata-qemu" for VM-isolated tenants (not run in the lab)."""
     labels: dict[str, str] = field(default_factory=dict)
@@ -144,6 +146,8 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
         pod_spec["resourceClaims"] = [
             {"name": "gpus", "resourceClaimTemplateName": job.resource_claim_template}
         ]
+    if job.node_name:
+        pod_spec["nodeSelector"][LEVELS["host"]] = job.node_name
     if job.runtime_class:
         pod_spec["runtimeClassName"] = job.runtime_class
 
@@ -168,14 +172,11 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
             "completionMode": "Indexed",
             "parallelism": job.replicas,
             "completions": job.replicas,
-            # A gang either all succeeds or the job fails; node loss is not a failure.
+            # Node loss is not a failure; exit 1-127 (the program's own error) fails
+            # the job at once; signals (preemption/suspension kill pods with 137)
+            # are retried. See objects.POD_FAILURE_POLICY.
             "backoffLimit": job.replicas * 2,
-            "podFailurePolicy": {
-                "rules": [
-                    {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]},
-                    {"action": "FailJob", "onExitCodes": {"operator": "NotIn", "values": [0]}},
-                ]
-            },
+            "podFailurePolicy": POD_FAILURE_POLICY,
             "template": {
                 "metadata": {"labels": pod_labels, "annotations": pod_annotations},
                 "spec": pod_spec,

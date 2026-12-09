@@ -71,6 +71,16 @@ def test_node_loss_is_not_a_job_failure() -> None:
     assert rules[0] == {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}
 
 
+def test_signal_exit_codes_are_retried_not_fatal() -> None:
+    """Preemption / suspension kill pods with 137; that must not fail the job."""
+    job = build_training_job(TrainingJob("x", "r"), Admission.KUEUE)
+    fail = job["spec"]["podFailurePolicy"]["rules"][1]
+    assert fail["action"] == "FailJob"
+    codes = set(fail["onExitCodes"]["values"])
+    assert 1 in codes and 127 in codes
+    assert not codes & {137, 143}
+
+
 @pytest.mark.parametrize(
     ("value", "tier"),
     [(0, "low"), (29, "low"), (30, "normal"), (69, "normal"), (70, "high"), (100, "high")],

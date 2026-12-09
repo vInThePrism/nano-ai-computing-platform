@@ -61,6 +61,17 @@ class JobSpec:
     seq: int = 0
 
 
+POD_FAILURE_POLICY: dict[str, Any] = {
+    "rules": [
+        {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]},
+        {
+            "action": "FailJob",
+            "onExitCodes": {"operator": "In", "values": list(range(1, 128))},
+        },
+    ]
+}
+
+
 def priority_tier(value: int) -> str:
     """Platform priority 0-100 -> WorkloadPriorityClass tier (Kueue needs a named class)."""
     if value >= 70:
@@ -139,14 +150,16 @@ def build_job(
         "spec": {
             # Queue modes hold the Job back until admitted. Native lets it go now.
             "suspend": mode is not QueueMode.NATIVE,
-            "backoffLimit": 0,
+            "backoffLimit": 3,
             # Node failure recovery: a pod killed because its node died/was drained
             # gets condition DisruptionTarget. Ignore => not counted against
             # backoffLimit, the Job controller just creates a replacement pod.
-            # Genuine application failures (exit != 0) still fail the task.
-            "podFailurePolicy": {
-                "rules": [{"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}]
-            },
+            # Exit codes follow Kubeflow's ExitCode restart policy: 1-127 is the
+            # program's own error (fail now, retrying will not help); 128+ means it
+            # was killed by a signal (137 SIGKILL, 143 SIGTERM: preemption, OOM,
+            # suspension), which is retried up to backoffLimit. Without that split a
+            # task preempted by Kueue - whose pod exits 137 - would be marked FAILED.
+            "podFailurePolicy": POD_FAILURE_POLICY,
             "ttlSecondsAfterFinished": 86_400,
             "template": {
                 "metadata": {"labels": labels, "annotations": pod_annotations},

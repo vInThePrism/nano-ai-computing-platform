@@ -29,7 +29,7 @@ def test_native_job_runs_immediately() -> None:
     job = build_job(SPEC, QueueMode.NATIVE, "miniai")
     assert job["metadata"]["name"] == "task-abc123"
     assert job["spec"]["suspend"] is False
-    assert job["spec"]["backoffLimit"] == 0
+    assert job["spec"]["backoffLimit"] == 3
     c = job["spec"]["template"]["spec"]["containers"][0]
     assert c["resources"]["limits"] == {GPU: "2"}
     assert job["spec"]["template"]["metadata"]["annotations"][A_DURATION] == "1500ms"
