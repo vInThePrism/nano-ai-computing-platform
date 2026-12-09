@@ -434,7 +434,8 @@ def timeline(lab: Lab, tenant: str, job: str) -> list[tuple[str, float, float]]:
     t0 = _ts(j["metadata"]["creationTimestamp"]) or 0.0
     w = _workload(lab, tenant, job) or {}
     conds = {c["type"]: c for c in (w.get("status") or {}).get("conditions") or []}
-    admitted = _ts(conds.get("Admitted", {}).get("lastTransitionTime"))
+    adm = conds.get("Admitted", {})
+    admitted = _ts(adm.get("lastTransitionTime")) if adm.get("status") == "True" else None
     pods = lab._items(
         lab.core.list_namespaced_pod, f"team-{tenant}", label_selector=f"{L_JOB}={job}"
     )
