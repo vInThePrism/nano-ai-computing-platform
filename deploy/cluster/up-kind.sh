@@ -27,8 +27,25 @@ if [[ $WITH_KUEUE == 1 ]]; then
   echo ">> Kueue $KUEUE_VERSION"
   kubectl apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/$KUEUE_VERSION/manifests.yaml"
   kubectl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=300s
+  echo ">> Kueue config: waitForPodsReady + integrations (kueue/config-extra.yaml)"
+  PY="python3"; command -v uv >/dev/null && PY="uv run --no-project --with pyyaml python3"
+  kubectl -n kueue-system get configmap kueue-manager-config -o json | $PY -c '
+import json, sys, yaml
+cm = json.load(sys.stdin)
+key = "controller_manager_config.yaml"
+cfg = yaml.safe_load(cm["data"][key])
+cfg.update(yaml.safe_load(open("kueue/config-extra.yaml")))
+cm["data"][key] = yaml.safe_dump(cfg)
+for k in ("resourceVersion", "uid", "creationTimestamp", "managedFields"):
+    cm["metadata"].pop(k, None)
+print(json.dumps(cm))' | kubectl apply -f -
+  kubectl -n kueue-system rollout restart deployment/kueue-controller-manager
+  kubectl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=300s
+  kubectl apply -f priorities.yaml
   # the webhook can lag behind the deployment becoming Available
   for i in {1..30}; do kubectl apply -f kueue/queues.yaml && break; sleep 5; done
+  echo ">> scheduling lab (4 x 8 H800 in 2 racks, 2 tenants)"
+  lab/up.sh
 fi
 
 kubectl get nodes -L nvidia.com/gpu.product -o wide

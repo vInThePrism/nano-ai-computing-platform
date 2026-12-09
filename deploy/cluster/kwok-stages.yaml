@@ -6,6 +6,11 @@
 # replaced by two platform-specific stages so a task runs until either
 #   * the platform sets annotation miniai.io/complete="true"   (manual "complete"), or
 #   * the time in annotation miniai.io/duration elapses        (simulated executor).
+# One stage is added: miniai-pod-terminate plays the kubelet's part when a running
+# pod is deleted (preemption, eviction, drain): containers are killed, so the pod
+# turns Failed (exit 137). Without it a pod carrying the Job controller's
+# job-tracking finalizer stays Terminating forever, and the Job never creates a
+# replacement (podFailurePolicy implies podReplacementPolicy=Failed).
 apiVersion: kwok.x-k8s.io/v1alpha1
 kind: Stage
 metadata:
@@ -167,6 +172,41 @@ spec:
     matchExpressions:
     - key: .metadata.deletionTimestamp
       operator: Exists
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: miniai-pod-terminate
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Pod
+  selector:
+    matchExpressions:
+    - key: .metadata.deletionTimestamp
+      operator: Exists
+    - key: .status.phase
+      operator: In
+      values: [Running]
+  weight: 20
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
+      containerStatuses:
+      {{ range $index, $item := .spec.containers }}
+      - image: {{ $item.image | Quote }}
+        name: {{ $item.name | Quote }}
+        ready: false
+        restartCount: 0
+        started: false
+        state:
+          terminated:
+            exitCode: 137
+            finishedAt: {{ $now | Quote }}
+            reason: Error
+            startedAt: {{ $now | Quote }}
+      {{ end }}
+      phase: Failed
 ---
 apiVersion: kwok.x-k8s.io/v1alpha1
 kind: Stage

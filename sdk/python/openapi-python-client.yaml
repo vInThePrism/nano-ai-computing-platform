@@ -1,0 +1,6 @@
+# openapi-python-client settings for the generated SDK (make sdk).
+# No post hooks: generation must give byte-identical output on any machine, so
+# CI can check the committed SDK against the live OpenAPI document.
+project_name_override: miniai-client
+package_name_override: miniai_client
+post_hooks: []

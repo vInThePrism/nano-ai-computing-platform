@@ -1,0 +1,521 @@
+"""Scheduling scenarios: each one is an executable argument.
+
+A scenario sets up a situation on the lab pool (4 nodes x 8 H800, 2 racks,
+two tenants), lets the control plane react, and *checks* the outcome. The
+same functions run as CI tests (tests/scenarios) and as the interview demo
+(`python -m miniai.lab run <name>`), where the Narrator prints each step,
+the live cluster state, and the point it makes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from miniai.core import LowestIndex, TopologyAware
+from miniai.k8s.workloads import Admission, Topology, TrainingJob
+
+from .cluster import Lab, Snapshot, check
+from .observability import (
+    HEALTH_TAINT as HEALTH_TAINT_KEY,
+)
+from .observability import (
+    FakeDcgm,
+    GpuHealthController,
+    assignments,
+    clear_faults,
+    diagnose,
+    inject_xid,
+    timeline,
+)
+from .sim import simulate
+
+
+class Narrator(Protocol):
+    def step(self, text: str) -> None: ...
+    def show(self, snap: Snapshot | str) -> None: ...
+    def point(self, text: str) -> None: ...
+
+
+class Silent:
+    def step(self, text: str) -> None:
+        pass
+
+    def show(self, snap: Snapshot | str) -> None:
+        pass
+
+    def point(self, text: str) -> None:
+        pass
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    line: int
+    title: str
+    question: str
+    run: Callable[[Lab | None, Narrator], None]
+    cluster: bool = True
+    """False: pure in-process experiment, runs without a cluster."""
+
+
+REGISTRY: dict[str, Scenario] = {}
+
+
+Fn = Callable[[Any, Narrator], None]
+
+
+def scenario(
+    name: str, line: int, title: str, question: str, cluster: bool = True
+) -> Callable[[Fn], Fn]:
+    def deco(fn: Fn) -> Fn:
+        REGISTRY[name] = Scenario(name, line, title, question, fn, cluster)
+        return fn
+
+    return deco
+
+
+R, Q = "research", "quant"
+
+
+# =========================================================== line 1: governance
+@scenario(
+    "gang",
+    1,
+    "Gang：原生逐 Pod 调度会半途卡死，Kueue 整作业准入不会",
+    "两个分布式作业同时进来、卡不够两个都跑，会发生什么？",
+)
+def gang(lab: Lab, n: Narrator) -> None:
+    n.step("集群 4 台 x 8 卡 = 32 卡。两个训练作业同时提交，各要 3 个 worker x 8 卡 = 24 卡。")
+    n.step("第一轮：原生 K8s。Job 直接放行，kube-scheduler 一个 Pod 一个 Pod 地放。")
+    lab.submit(TrainingJob("llm-a", R, replicas=3, gpus_per_replica=8), Admission.NATIVE)
+    lab.submit(TrainingJob("llm-b", R, replicas=3, gpus_per_replica=8), Admission.NATIVE)
+    s = lab.wait_snapshot(
+        lambda s: (
+            sum(j.running for j in s.jobs.values()) == 4
+            and sum(j.pending for j in s.jobs.values()) == 2
+        ),
+        "native: 4 workers running, 2 pending",
+    )
+    n.show(s)
+    check(s.wasted_gpus > 0, "native scheduling should leave at least one partial gang")
+    partial = [j.name for j in s.jobs.values() if j.partial]
+    n.point(
+        f"{', '.join(partial)} 只起了一部分 rank：NCCL rendezvous 要等齐所有 rank，"
+        f"已占的 {s.wasted_gpus} 张卡在空转。如果两个都是 2/3，就是互相等待的死锁。"
+    )
+
+    lab.reset()
+    n.step("第二轮：同样两个作业，交给 Kueue。Job 先挂起（suspend），Kueue 按整作业算配额。")
+    lab.submit(TrainingJob("llm-a", R, replicas=3, gpus_per_replica=8))
+    lab.submit(TrainingJob("llm-b", R, replicas=3, gpus_per_replica=8))
+    s = lab.wait_snapshot(
+        lambda s: (
+            sum(j.fully_running for j in s.jobs.values()) == 1
+            and sum(j.state == "Queued" for j in s.jobs.values()) == 1
+        ),
+        "kueue: one gang fully running, the other fully queued",
+    )
+    n.show(s)
+    check(s.wasted_gpus == 0, "Kueue must never admit a partial gang")
+    waiting = next(j for j in s.jobs.values() if j.state == "Queued")
+    check(waiting.running == 0 and waiting.pending == 0, "queued gang must not create pods")
+    n.point("要么全上、要么全等：排队的作业连 Pod 都没有创建，不占任何卡。")
+
+    first = next(j for j in s.jobs.values() if j.fully_running)
+    n.step(f"{first.name} 训练结束，释放 24 卡。")
+    lab.complete(first.name, R)
+    s = lab.wait_snapshot(lambda s: s[waiting.name].fully_running, f"{waiting.name} admitted")
+    n.show(s)
+    n.point(
+        "释放后排队作业整体放行。代价：准入层只看配额，单机碎片要靠 TAS 或 waitForPodsReady 兜底。"
+    )
+
+
+@scenario(
+    "cohort",
+    1,
+    "多租户 Cohort：空闲时借卡，忙时按保底配额收回",
+    "静态 ResourceQuota 会让夜里闲着的卡借不出去，怎么办？",
+)
+def cohort(lab: Lab, n: Narrator) -> None:
+    n.step("research 和 quant 各保底 16 卡，同在 cohort 'lab' 里，最多各借 16 卡。")
+    n.step("夜里 quant 没任务，research 提交 4 个 1x8 的低优先级实验。")
+    for i in range(4):
+        lab.submit(TrainingJob(f"exp-{i}", R, replicas=1, gpus_per_replica=8, priority="low"))
+    s = lab.wait_snapshot(
+        lambda s: s.tenant_gpus(R) == 32, "research borrows the idle 16 GPUs of quant"
+    )
+    n.show(s)
+    n.point("research 用了 32 卡：16 卡是自己的，16 卡是借 quant 的。静态 Quota 做不到。")
+
+    n.step("早上 quant 来了一个 2x8 作业，只要回自己的 16 卡保底。")
+    lab.submit(TrainingJob("alpha-sweep", Q, replicas=2, gpus_per_replica=8))
+    s = lab.wait_snapshot(
+        lambda s: s["alpha-sweep"].fully_running and s.tenant_gpus(R) == 16,
+        "quant reclaims its nominal quota",
+    )
+    n.show(s)
+    reclaimed = [j for j in s.jobs.values() if j.tenant == R and j.preempted]
+    check(len(reclaimed) == 2, f"exactly 2 borrowed research jobs are reclaimed, got {reclaimed}")
+    check(all(j.running == 0 for j in reclaimed), "reclaimed jobs are suspended as a whole")
+    n.point(
+        "Kueue 只收回借出去的部分（reclaimWithinCohort），被收回的作业整体挂起、回到队列，"
+        "原因是 " + ", ".join(sorted({j.preempted or "" for j in reclaimed})) + "。"
+    )
+
+    n.step("quant 的作业结束，卡又空出来。")
+    lab.complete("alpha-sweep", Q)
+    s = lab.wait_snapshot(lambda s: s.tenant_gpus(R) == 32, "research borrows again")
+    n.show(s)
+    n.point("被收回的实验自动重新准入。真实训练要配合周期性 checkpoint，被抢后从断点续训。")
+
+
+@scenario(
+    "priority",
+    1,
+    "整作业抢占：高优先级来了，低优先级作业整组挂起",
+    "为什么不直接用 K8s 原生 PriorityClass 做抢占？（对照场景：native-preemption）",
+)
+def priority(lab: Lab, n: Narrator) -> None:
+    n.step("research 占着自己的 16 卡保底；quant 跑着一个低优先级 2x8 作业。集群满了。")
+    lab.submit(TrainingJob("pretrain", R, replicas=2, gpus_per_replica=8))
+    lab.submit(TrainingJob("backtest-low", Q, replicas=2, gpus_per_replica=8, priority="low"))
+    lab.wait_snapshot(
+        lambda s: s["pretrain"].fully_running and s["backtest-low"].fully_running,
+        "cluster full",
+    )
+    n.step("quant 提交一个高优先级 1x8 作业（WorkloadPriorityClass miniai-high）。")
+    lab.submit(TrainingJob("risk-urgent", Q, replicas=1, gpus_per_replica=8, priority="high"))
+    s = lab.wait_snapshot(
+        lambda s: s["risk-urgent"].fully_running and s["backtest-low"].preempted,
+        "high priority job preempts the low priority one",
+    )
+    n.show(s)
+    low = s["backtest-low"]
+    check(low.running == 0, "the preempted gang must be stopped as a whole, not one rank")
+    check(s.wasted_gpus == 0, "no partial gang after preemption")
+    check(s["pretrain"].fully_running, "research's job within nominal quota is untouched")
+    n.point(
+        f"低优先级作业 2 个 rank 一起被挂起（{low.preempted}），没有残废的半个作业；"
+        "research 在保底配额内，不受影响。空出的 8 卡不够它重新整体准入，所以它安静排队。"
+    )
+
+
+@scenario(
+    "native-preemption",
+    1,
+    "对照：原生 PriorityClass 抢占只杀一个 Pod，整组训练残废",
+    "原生 Pod 级抢占的爆炸半径有多大？",
+)
+def native_preemption(lab: Lab, n: Narrator) -> None:
+    n.step("原生模式：一个 4x8 低优先级训练作业占满 4 台机器（Pod PriorityClass miniai-pod-low）。")
+    lab.submit(
+        TrainingJob("pretrain", R, replicas=4, gpus_per_replica=8, priority="low"),
+        Admission.NATIVE,
+    )
+    lab.wait_snapshot(lambda s: s["pretrain"].fully_running, "gang running")
+    n.step("来了一个 1x8 高优先级 Pod（miniai-pod-high），kube-scheduler 开始抢占。")
+    lab.submit(
+        TrainingJob("urgent", Q, replicas=1, gpus_per_replica=8, priority="high"),
+        Admission.NATIVE,
+    )
+    s = lab.wait_snapshot(
+        lambda s: s["urgent"].fully_running and s["pretrain"].running == 3,
+        "one rank of the gang preempted",
+    )
+    n.show(s)
+    check(s["pretrain"].partial, "native preemption leaves a broken gang")
+    check(s.wasted_gpus == 24, "the 3 surviving ranks hold 24 GPUs doing nothing")
+    n.point(
+        "kube-scheduler 只看单个 Pod：为了腾 8 卡只杀了 1 个 rank，剩下 3 个 rank 占着 24 卡"
+        "等一个永远调度不上的同伴。Kueue 的抢占单位是整个 Workload，见 priority 场景。"
+    )
+
+
+# ======================================================== line 2: topology
+@scenario(
+    "topology",
+    2,
+    "拓扑感知准入：分布式作业必须收拢在同一机柜",
+    "跨机柜通信很贵，调度器怎么保证一个作业的 worker 在同一个机柜？",
+)
+def topology(lab: Lab, n: Narrator) -> None:
+    n.step("制造碎片：rack-1 和 rack-2 各有一台机器被单卡作业占满，两个机柜各剩一台空闲。")
+    lab.submit(TrainingJob("busy-r1", R, replicas=1, gpus_per_replica=8, node_name="h800-r1-n1"))
+    lab.submit(TrainingJob("busy-r2", R, replicas=1, gpus_per_replica=8, node_name="h800-r2-n1"))
+    lab.wait_snapshot(
+        lambda s: s["busy-r1"].fully_running and s["busy-r2"].fully_running, "fragmented"
+    )
+
+    n.step("先提交 2x8 的作业，只声明 preferred（尽量同机柜）。")
+    lab.submit(TrainingJob("tp-preferred", Q, 2, 8, topology=Topology.preferred("rack")))
+    s = lab.wait_snapshot(lambda s: s["tp-preferred"].fully_running, "preferred admitted")
+    n.show(s)
+    check(len(set(s["tp-preferred"].racks)) == 2, "preferred falls back to spanning racks")
+    n.point("preferred 是尽力而为：凑不齐同机柜就跨机柜放，作业能跑但 AllReduce 要走机柜间链路。")
+
+    lab.complete("tp-preferred", Q)
+    n.step("同样的作业改成 required（必须同机柜）再提交一次。")
+    lab.submit(TrainingJob("tp-required", Q, 2, 8, topology=Topology.required("rack")))
+    s = lab.wait_snapshot(
+        lambda s: (
+            s["tp-required"].state == "Queued"
+            and "topology" in (s["tp-required"].queue_message or "")
+        ),
+        "required waits for a whole rack",
+    )
+    n.show(s)
+    check(s["tp-required"].running == 0, "required gang must not start across racks")
+    n.point(
+        "总配额和总空闲卡都够（16 卡），但没有一个机柜能放下两个 worker，Kueue 拒绝准入并给出原因。"
+    )
+
+    n.step("rack-2 上的单卡作业结束。")
+    lab.complete("busy-r2", R)
+    s = lab.wait_snapshot(lambda s: s["tp-required"].fully_running, "required admitted")
+    n.show(s)
+    check(set(s["tp-required"].racks) == {"rack-2"}, "both workers land in rack-2")
+    n.point(
+        "两个 worker 都落在 rack-2。Kueue TAS 在准入时就按 block/rack/host 选好域，"
+        "再把 nodeSelector 注入 Pod，kube-scheduler 只在域内选机器。"
+    )
+
+
+@scenario(
+    "nvlink",
+    2,
+    "机内选卡：同样是 2 张卡，NVLink 对和跨 CPU socket 差一个数量级",
+    "nvidia.com/gpu: 2 只是个数字，调度器怎么知道该给哪两张？",
+    cluster=False,
+)
+def nvlink(_: None, n: Narrator) -> None:
+    n.step("回放同一份负载（400 个 1/2/4 卡作业，4 台机器），只换选卡算法，统计作业实际拿到的卡。")
+    rows = []
+    for topo in ("pcie-bridged-8", "hgx-8"):
+        naive = simulate(LowestIndex(), topology=topo)
+        smart = simulate(TopologyAware(), topology=topo)
+        rows += [f"[{topo}]", "  " + naive.row(), "  " + smart.row()]
+        if topo == "pcie-bridged-8":
+            check(smart.nvlink_ok > naive.nvlink_ok, "topology-aware gets more NVLink pairs")
+            check(smart.cross_numa < naive.cross_numa, "and crosses sockets less")
+            gain = (naive, smart)
+    n.show("\n".join(rows))
+    naive, smart = gain
+    n.point(
+        f"PCIe+NVLink 桥接机型：2 卡作业拿到 NVLink 对的比例 {naive.nvlink_ok:.0%} → "
+        f"{smart.nvlink_ok:.0%}，跨 CPU socket 的多卡作业 {naive.cross_numa:.0%} → "
+        f"{smart.cross_numa:.0%}。HGX 全 NVSwitch 机型上卡间都是 NVLink，差别只剩 NUMA 和网卡亲和。"
+    )
+    n.point(
+        "这件事在 K8s 里发生在 Pod 已经绑定到节点之后（kubelet 调 device plugin 的 "
+        "GetPreferredAllocation），节点选错了它救不回来，所以下一步是 DRA：让调度器选节点时就看到每张卡。"
+    )
+
+
+@scenario(
+    "dra",
+    2,
+    "DRA：GPU 和 RDMA 网卡必须挂在同一个 PCIe Root 下",
+    "为什么说 Device Plugin + Topology Manager 是亡羊补牢，DRA 好在哪？",
+)
+def dra(lab: Lab, n: Narrator) -> None:
+    n.step(
+        "每台机器通过 ResourceSlice 上报 8 张 GPU + 8 张 RDMA 网卡及其 PCIe Root。先占掉一部分卡制造碎片："
+    )
+    gpu = "gpu.miniai.io"
+    for node, count, expr in (
+        ("h800-r1-n1", 4, f'device.attributes["{gpu}"].index % 2 == 0'),
+        ("h800-r1-n2", 8, "true"),
+        ("h800-r2-n1", 8, "true"),
+        ("h800-r2-n2", 6, f'device.attributes["{gpu}"].index < 6'),
+    ):
+        name = f"hold-{node[5:]}"
+        lab.claim_template(
+            R,
+            name,
+            [
+                {
+                    "name": "gpu",
+                    "exactly": {
+                        "deviceClassName": gpu,
+                        "allocationMode": "ExactCount",
+                        "count": count,
+                        "selectors": [{"cel": {"expression": expr}}],
+                    },
+                }
+            ],
+        )
+        lab.submit(
+            TrainingJob(name, R, gpus_per_replica=0, resource_claim_template=name, node_name=node),
+            Admission.NATIVE,
+        )
+    lab.wait_snapshot(
+        lambda s: all(j.fully_running for j in s.jobs.values()) and len(s.jobs) == 4,
+        "devices held",
+    )
+    attrs = lab.device_attributes()
+    free = lab.dra_free()
+    lines = []
+    for node in sorted(free):
+        by_root: dict[str, list[str]] = {}
+        for d in free[node]:
+            root = attrs[(gpu, node, d)]["resource.kubernetes.io/pcieRoot"]
+            by_root.setdefault(root, []).append(d)
+        groups = "  ".join(f"{r}[{','.join(ds)}]" for r, ds in sorted(by_root.items()))
+        lines.append(f"  {node}: {len(free[node])} free   {groups}")
+    n.show(
+        "free GPUs (ResourceSlices minus allocated claims), grouped by PCIe root:\n"
+        + "\n".join(lines)
+    )
+    check(
+        len(free.get("h800-r1-n1", [])) == 4 and len(free.get("h800-r2-n2", [])) == 2,
+        "fragmentation set up as intended",
+    )
+    n.point(
+        "只数张数的调度器会选空得最多的 r1-n1，可那 4 张空卡分散在 4 个 PCIe Root 下，凑不出同一交换机下的一对。"
+    )
+
+    n.step(
+        "提交一个 GPUDirect RDMA worker：ResourceClaim 要 2 GPU + 1 RDMA 网卡，约束 matchAttribute pcieRoot。"
+    )
+    lab.submit(
+        TrainingJob(
+            "allreduce", Q, gpus_per_replica=0, resource_claim_template="gpu2-nic-same-pcie-root"
+        ),
+        Admission.NATIVE,
+    )
+    s = lab.wait_snapshot(lambda s: s["allreduce"].fully_running, "claim allocated")
+    s.show_free = False
+    allocs = lab.allocations(Q, "allreduce")
+    roots = {attrs[(a.driver, a.pool, a.device)]["resource.kubernetes.io/pcieRoot"] for a in allocs}
+    n.show(
+        s.table()
+        + "\nallocated: "
+        + ", ".join(f"{a.pool}/{a.device}" for a in allocs)
+        + f"  (pcieRoot {', '.join(sorted(roots))})"
+    )
+    check(s["allreduce"].nodes == ["h800-r2-n2"], "scheduler picks the node where the claim fits")
+    check(len(allocs) == 3 and len(roots) == 1, "2 GPUs + 1 NIC under one PCIe root")
+    n.point(
+        "kube-scheduler 在选节点的同一步里就按属性选好了设备：落在 r2-n2，GPU 6/7 + 同 Root 的网卡。"
+    )
+
+    n.step("再提交一个一样的 worker。")
+    lab.submit(
+        TrainingJob(
+            "allreduce-2", Q, gpus_per_replica=0, resource_claim_template="gpu2-nic-same-pcie-root"
+        ),
+        Admission.NATIVE,
+    )
+    s = lab.wait_snapshot(
+        lambda s: s["allreduce-2"].pending and s["allreduce-2"].queue_message,
+        "unschedulable with a reason",
+    )
+    s.show_free = False
+    n.show(s)
+    n.point(
+        "r1-n1 明明还空 4 张卡，但没有两张在同一个 PCIe Root 下，于是不调度、并说明原因，而不是凑合放上去。"
+    )
+
+
+# ================================================ line 3: observability / RCA
+@scenario(
+    "gpu-fault",
+    3,
+    "硬件故障到作业的证据链：XID 79 → 污点驱逐 → rank 重建 → 根因报告",
+    "训练突然变慢或挂了，你怎么在几分钟内定位到是哪张卡？",
+)
+def gpu_fault(lab: Lab, n: Narrator) -> None:
+    n.step("quant 提交 2x8 训练作业。统一身份模型把每张卡挂到 租户→作业→rank→节点→GPU UUID 上。")
+    lab.submit(TrainingJob("pretrain", Q, replicas=2, gpus_per_replica=8))
+    lab.wait_snapshot(lambda s: s["pretrain"].fully_running, "running")
+    mine = [a for a in assignments(lab) if a.job == "pretrain"]
+    bad = mine[3]
+    rows = [f"  {a.tenant} -> {a.job} -> {a.pod} -> {a.node} -> {a.uuid}" for a in mine[:2]]
+    dcgm = [
+        line
+        for line in FakeDcgm(lab).render().splitlines()
+        if "DCGM_FI_DEV_GPU_UTIL" in line and f'pod="{bad.pod}"' in line
+    ][:2]
+    n.show("\n".join([*rows, "  ...", "dcgm-exporter (same labels):", *("  " + x for x in dcgm)]))
+
+    n.step(f"故障注入：{bad.node} 的 GPU {bad.index} 报 XID 79（GPU 从 PCIe 总线上掉了）。")
+    inject_xid(lab, bad.node, bad.index, 79)
+    xid_line = next(
+        line
+        for line in FakeDcgm(lab).render().splitlines()
+        if "DCGM_FI_DEV_XID_ERRORS" in line and f'UUID="{bad.uuid}"' in line
+    )
+    n.show("  " + xid_line)
+    n.step(
+        "GPU 健康控制器（相当于 NVIDIA GPU health check / node-problem-detector）发现致命 XID，给节点打 NoExecute 污点。"
+    )
+    check(GpuHealthController(lab).reconcile() == [bad.node], "controller taints the bad node")
+    s = lab.wait_snapshot(
+        lambda s: s["pretrain"].fully_running and bad.node not in s["pretrain"].nodes,
+        "the rank on the bad node is rebuilt elsewhere",
+        timeout=90,
+    )
+    n.show(s)
+    n.point(
+        "污点触发驱逐，Pod 带 DisruptionTarget 退出，podFailurePolicy 忽略它，Job 在健康节点上重建这个 rank，不算业务失败。"
+    )
+
+    n.step("根因报告：把控制面事实和硬件事实按身份模型串起来。")
+    d = diagnose(lab, Q, "pretrain")
+    n.show(d.text())
+    check(d.mentions("XID 79"), "report names the XID")
+    check(d.mentions(bad.uuid), "report names the GPU UUID")
+    check(d.mentions("TaintManagerEviction"), "report shows the eviction")
+    check(d.mentions(HEALTH_TAINT_KEY), "report shows the taint")
+    check(d.root_cause is not None and bad.uuid in d.root_cause, "root cause points at the GPU")
+    n.point(
+        "一条证据链：哪个租户的哪个作业、哪个 rank、在哪台机器的哪张卡、什么 XID、控制面做了什么。和 Nsight 归因一个思路：消灭黑盒。"
+    )
+
+
+@scenario(
+    "why-queued",
+    3,
+    "排队可解释：为什么在等、被谁抢占、每段等了多久",
+    "研究员问“我的任务为什么还没跑”，平台怎么回答？",
+)
+def why_queued(lab: Lab, n: Narrator) -> None:
+    n.step("research 借满整个 cohort 跑 4 个低优先级实验；quant 来要回保底配额。")
+    for i in range(4):
+        lab.submit(TrainingJob(f"exp-{i}", R, replicas=1, gpus_per_replica=8, priority="low"))
+    lab.wait_snapshot(lambda s: s.tenant_gpus(R) == 32, "research borrows")
+    lab.submit(TrainingJob("alpha-sweep", Q, replicas=2, gpus_per_replica=8))
+    s = lab.wait_snapshot(lambda s: s["alpha-sweep"].fully_running, "quant reclaims")
+    victim = next(j.name for j in s.jobs.values() if j.preempted)
+    n.step(f"研究员问：{victim} 为什么不跑了？")
+    d = diagnose(lab, R, victim)
+    n.show(d.text())
+    check(d.root_cause == "preempted by quant/alpha-sweep", "report names the preemptor")
+    n.point(
+        "Kueue 的 Preempted 条件里只有 Workload UID，平台把它解析回作业名：被 quant/alpha-sweep 按保底配额收回。"
+    )
+
+    spans = timeline(lab, Q, "alpha-sweep")
+    n.show("\n".join(f"  {name:<45} {a:6.1f}s -> {b:6.1f}s" for name, a, b in spans))
+    check(spans and spans[0][0].startswith("queued"), "timeline has the queueing span")
+    n.point("同样的时间点就是 trace 的 span：排队等待、准入到全部 rank 起来，各花了多久。")
+
+
+# ------------------------------------------------------------------- helpers
+def run(name: str, lab: Lab | None, narrator: Narrator | None = None) -> None:
+    sc = REGISTRY[name]
+    if not sc.cluster:
+        sc.run(None, narrator or Silent())
+        return
+    if lab is None:
+        raise ValueError(f"scenario {name} needs a cluster")
+    lab.reset()
+    clear_faults(lab)
+    try:
+        sc.run(lab, narrator or Silent())
+    finally:
+        lab.reset()
+        clear_faults(lab)

@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .gputopo import TOPOLOGIES, GpuPicker, TopologyAware
 from .models import (
     ALLOWED_TRANSITIONS,
     InvalidRequestError,
@@ -75,6 +76,7 @@ class Scheduler:
         placement: PlacementStrategy | None = None,
         queueing: QueueingStrategy = QueueingStrategy.BACKFILL_RESERVE,
         clock: Clock | None = None,
+        gpu_picker: GpuPicker | None = None,
     ) -> None:
         self.nodes: tuple[Node, ...] = tuple(nodes)
         if not self.nodes:
@@ -83,6 +85,9 @@ class Scheduler:
             raise ValueError("node names must be unique")
         self.placement: PlacementStrategy = placement or BestFit()
         self.queueing = queueing
+        # Which GPUs inside the chosen node (NVLink / PCIe / NUMA aware). Falls back
+        # to lowest-index on nodes without a known topology.
+        self.gpu_picker: GpuPicker = gpu_picker or TopologyAware()
         self._clock: Clock = clock or _wall_clock
         self._tasks: dict[str, Task] = {}
         self._seq = 0
@@ -235,8 +240,9 @@ class Scheduler:
             free = {n.name: len(free_ids[n.name]) for n in candidates}
             node = self.placement.choose(task.gpus, candidates, free)
             if node is not None:
-                ids = free_ids[node.name][: task.gpus]
-                free_ids[node.name] = free_ids[node.name][task.gpus :]
+                topo = TOPOLOGIES.get(node.gpu_topology) if node.gpu_topology else None
+                ids = self.gpu_picker.pick(topo, free_ids[node.name], task.gpus)
+                free_ids[node.name] = [i for i in free_ids[node.name] if i not in ids]
                 self._transition(task, TaskStatus.RUNNING)
                 task.node, task.gpu_ids = node.name, ids
                 task.started_at = self._clock()

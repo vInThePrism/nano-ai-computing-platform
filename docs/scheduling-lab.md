@@ -1,0 +1,98 @@
+# 调度实验室：讲解逻辑 ↔ 代码 ↔ 演示 ↔ 测试
+
+这份文档把"K8s 与集群调度理解到什么程度"的讲解逻辑，逐段对应到仓库里能运行、能被 CI 证明的东西。
+讲的每一句话，都可以当场用一条命令跑给面试官看。
+
+## 一条命令起环境
+
+```bash
+make cluster-up        # kind + KWOK 假节点 + Kueue + 实验室（需要 Docker）
+make cluster-up-lite   # 不要 Docker：KWOK 二进制控制面 + 本地进程 Kueue + 实验室
+make demo              # 按顺序跑全部场景（约 1 分钟）；DEMO=gang 只跑一个；PAUSE=1 每步停顿
+make e2e               # 同一批场景作为测试跑（CI 也跑这个）
+```
+
+实验室（`deploy/cluster/lab/`）：
+
+```
+block-1
+├── rack-1: h800-r1-n1 (8×H800)  h800-r1-n2 (8×H800)
+└── rack-2: h800-r2-n1 (8×H800)  h800-r2-n2 (8×H800)        共 32 卡
+
+Cohort "lab"
+├── ClusterQueue research  保底 16，最多再借 16
+└── ClusterQueue quant     保底 16，最多再借 16
+```
+
+每台机器还通过 DRA ResourceSlice 上报 8 张 GPU + 8 张 RDMA 网卡及其 PCIe Root、NUMA、UUID。
+
+## 0. 破题：范式错配
+
+> K8s 生来管无状态微服务：容器独立、随时可杀、只关心同质化的 CPU 和内存。
+> 大模型和量化研究任务恰恰相反：强耦合、吃物理拓扑、极其昂贵的有状态批作业。
+
+骨架（已在 PR1–PR7 完成）：自定义 Controller（GPUTask CRD）+ `suspend` 闸门 + Kueue 队列。
+下面三条线是在这个骨架上补齐的部分。
+
+## 1. 资源治理：从"防死锁"到"算力拉满"
+
+| 讲法 | 演示 | 代码 | 证据 |
+|---|---|---|---|
+| 原生逐 Pod 调度：两个分布式作业并发，各占一半互等 | `DEMO=gang` 第一轮 | `k8s/workloads.py`（`Admission.NATIVE`）| 4 个 worker 跑、2 个 Pending，空转卡数 > 0；常见结果是两个作业都 2/3，即死锁 |
+| Kueue 整作业准入：要么全上、要么全等 | `DEMO=gang` 第二轮 | `Admission.KUEUE`：Job 先 `suspend` | 排队的作业 0 个 Pod，空转 0 卡；释放后整体放行 |
+| 静态 ResourceQuota 是死天花板，Cohort 保底 + 借用 + 收回 | `DEMO=cohort` | `deploy/cluster/lab/kueue.yaml` | research 借满 32 卡 → quant 来了，正好收回 2 个借出的作业，原因 `InCohortReclamation` → quant 结束后自动重新借 |
+| 整作业级抢占 + checkpoint | `DEMO=priority` | `deploy/cluster/priorities.yaml`（WorkloadPriorityClass）| 低优先级作业 2 个 rank 一起挂起（`InClusterQueue`），保底内的作业不受影响 |
+| 原生 PriorityClass 误杀单个 Pod | `DEMO=native-preemption` | 对照组 | 4 rank 作业被杀 1 个，剩 3 个占着 24 卡空等 |
+| 高频调度逻辑下沉到 Scheduler Framework | （讲解）| ADR-0009 "什么时候推翻" | 准入层视图与放置不一致成为常态时，Gang 下沉到 Permit 阶段 |
+
+测试中顺带发现并修复的真问题：被 Kueue 抢占的 Pod 以 137 退出，旧的 podFailurePolicy 会把整个作业判 Failed。
+现在按 Kubeflow ExitCode 策略区分"程序错误（1–127）"和"被信号杀死（128+）"。
+
+## 2. 打破硬件黑盒：拓扑向上透传
+
+| 讲法 | 演示 | 代码 | 证据 |
+|---|---|---|---|
+| 跨节点：Block / Rack / Host 层级标签，作业收拢在同机柜 | `DEMO=topology` | Kueue `Topology` 对象 + `podset-required/preferred-topology` | preferred 跨机柜放下；required 在总空闲足够时仍拒绝，原因"只能放下 2 个中的 1 个"；腾出 rack-2 后两个 worker 同落 rack-2 |
+| 单机内：`gpu: 4` 和"4 个苹果"没区别 | `DEMO=nvlink`（离线，不需要集群）| `core/gputopo.py`，`lab/sim.py` | 同一负载回放：2 卡作业拿到 NVLink 对 64% → 91%，跨 socket 29% → 10%；属性测试证明结果最优且永不劣于按序号 |
+| Device Plugin + Topology Manager 是亡羊补牢，DRA 在选节点时一步到位 | `DEMO=dra` | `deploy/cluster/lab/dra.yaml` | r1-n1 空 4 卡但分散在 4 个 PCIe Root；"2 GPU + 1 RDMA 网卡同 Root"的 claim 落到 r2-n2 的 GPU 6/7 + nic-6；第二个 claim 宁可 Pending 也不凑合 |
+| Multus + SR-IOV + RDMA，GPU 与网卡同 PCIe Switch；Kata 的 VFIO 代价 | （讲解）| ADR-0010 "网络与隔离"；`TrainingJob.runtime_class` | DRA 场景的 `matchAttribute: resource.kubernetes.io/pcieRoot` 就是"GPU 和网卡同交换机"的声明式写法 |
+
+## 3. 控制面解耦与确定性排障
+
+| 讲法 | 演示 | 代码 | 证据 |
+|---|---|---|---|
+| OpenAPI 生成 SDK / CLI | `sdk/python/miniai-cli/smoke.sh` | `sdk/python/`，`make sdk` | CI 检查 SDK 无漂移；生成的 SDK 抓到了一个返回非 problem+json 的路由 |
+| 平台不重写分布式训练，统一收口到 Kueue | （讲解）| `kueue/config-extra.yaml` 打开 JobSet / PyTorchJob / TrainJob / RayJob 集成 | 同一队列、配额、抢占规则适用于任何框架 |
+| 统一身份模型 tenant → task → pod → node → gpu_uuid | `DEMO=gpu-fault` | `lab/observability.py` | 注入 XID 79 → 污点驱逐 → rank 在健康节点重建 → 报告给出 `ROOT CAUSE: GPU-h800-r1-n1-3 ... XID 79` |
+| 为什么排队、谁抢占了谁、每段多久 | `DEMO=why-queued`；CLI `miniai why` / `miniai timeline` | `diagnose()`，`timeline()` | Kueue 只给抢占者的 UID，平台解析为 `quant/alpha-sweep` |
+
+## 三个追问，和能当场给出的证据
+
+**追问 1：Gang 放准入层（Kueue）和调度器层（Volcano / Coscheduling）有什么区别？**
+侵入性 vs. 物理碎片感知。证据：`gang` 场景里 Kueue 不创建排队作业的 Pod；但准入只看配额和拓扑域容量，
+所以配置了 `waitForPodsReady`（`deploy/cluster/kueue/config-extra.yaml`）和 TAS 兜底。详见 ADR-0009。
+
+**追问 2：为什么不能让大任务直接触发云上买卡？**
+半成品空转烧钱：4 节点任务先放行 2 个 Pod 去触发扩容，只扩出 1 台，剩下的卡全在干烧。
+正解是准入与扩容联动（Kueue ProvisioningRequest + Cluster Autoscaler / Karpenter），凑齐再整体解冻。
+（实验室未接 autoscaler；`gang` 场景展示的"未准入不建 Pod"正是这个机制的前提。）
+
+**追问 3：为什么不直接用原生 PriorityClass 做抢占？**
+粒度错配与爆炸半径。证据：`native-preemption`（杀 1 个 rank，3 个空转）对比 `priority`（整组挂起）。
+代价是已算进度丢失，必须绑定 checkpoint；另外被信号杀死的 Pod 不能被当成业务失败（上面修掉的 137 问题）。
+
+## 建议的现场演示顺序（约 8 分钟）
+
+1. `make demo DEMO=gang PAUSE=1` —— 死锁和整作业准入，一屏讲清范式错配；
+2. `DEMO=native-preemption` 紧接 `DEMO=priority` —— 爆炸半径对比；
+3. `DEMO=cohort` —— 借用和收回；
+4. `DEMO=nvlink` —— 量化数字；`DEMO=dra` —— 下一代解法；
+5. `DEMO=gpu-fault` —— 以 ROOT CAUSE 那一行收尾，接到 Logical MFU / Nsight 归因的经验。
+
+## 诚实的边界
+
+- 节点和 kubelet 是 KWOK 模拟的：Pod 会"运行"，但不真正执行，GPU 指标由 `FakeDcgm` 生成；
+- GPU 到 Pod 的映射按创建顺序模拟（真实集群读 kubelet pod-resources API 或 DRA claim）；
+- ResourceSlice 是静态写入的（真实集群由 NVIDIA DRA driver 和网卡 DRA 驱动发布）；DRA 场景用原生调度（Kueue 对 DRA 的配额核算仍是 alpha）；
+- 时间线精度是秒，从对象时间戳推导，不是真正的 OpenTelemetry span；
+- 没有接 Cluster Autoscaler / ProvisioningRequest，没有多集群（MultiKueue）。

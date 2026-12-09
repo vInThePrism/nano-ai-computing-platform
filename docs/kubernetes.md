@@ -67,12 +67,16 @@ metadata:
     miniai.io/seq: "1"
 spec:
   suspend: true                  # 先排队；平台调度器决定放行时改为 false
-  backoffLimit: 0                # 代码失败不自动重试，避免浪费 GPU
-  podFailurePolicy:              # 但节点故障 / 驱逐不算失败，直接重建 Pod（节点故障恢复）
+  backoffLimit: 3                # 只给"被信号杀掉"（137/143）的情况重试
+  podFailurePolicy:
     rules:
-    - action: Ignore
+    - action: Ignore             # 节点故障 / 驱逐不算失败，直接重建 Pod（节点故障恢复）
       onPodConditions:
       - type: DisruptionTarget
+    - action: FailJob            # 退出码 1-127 是程序自己的错误：立即失败，不浪费 GPU 重试
+      onExitCodes:               # （同 Kubeflow 的 ExitCode 重启策略；被 Kueue 抢占的 Pod 以 137 退出，
+        operator: In             #   不能被当成业务失败）
+        values: [1, 2, ..., 127]
   ttlSecondsAfterFinished: 86400
   template:
     metadata:

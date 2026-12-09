@@ -65,6 +65,7 @@ log = logging.getLogger("miniai.k8s")
 
 KUEUE_GROUP = "kueue.x-k8s.io"
 KUEUE_VERSION = "v1beta2"
+DEFAULT_NODE_SELECTOR = "miniai.io/pool notin (lab)"
 
 
 def load_kube_config() -> client.ApiClient:
@@ -89,6 +90,7 @@ class KubernetesResourceManager:
         queueing: QueueingStrategy = QueueingStrategy.BACKFILL_RESERVE,
         api_client: client.ApiClient | None = None,
         kueue_version: str = KUEUE_VERSION,
+        node_selector: str = DEFAULT_NODE_SELECTOR,
     ) -> None:
         self.mode = mode
         self.namespace = namespace
@@ -125,7 +127,11 @@ class KubernetesResourceManager:
             namespace=namespace,
             label_selector=selector,
         )
-        self.nodes_inf = Informer("nodes", self.core.list_node, on_change)
+        # Only the platform's own pool: the scheduling lab's H800 nodes
+        # (deploy/cluster/lab) belong to the lab tenants, not to these tasks.
+        self.nodes_inf = Informer(
+            "nodes", self.core.list_node, on_change, label_selector=node_selector
+        )
         self._informers = [self.jobs, self.pods, self.nodes_inf]
         if mode is QueueMode.KUEUE:
             self.workloads = Informer(
@@ -171,8 +177,13 @@ class KubernetesResourceManager:
         for wl in self.workloads.items():
             owner: dict[str, Any] = next(iter(wl["metadata"].get("ownerReferences") or []), {})
             conds = {c["type"]: c for c in wl.get("status", {}).get("conditions") or []}
+            pre = conds.get("Preempted")
             qr = conds.get("QuotaReserved")
-            if qr and qr.get("status") == "False":
+            if pre and pre.get("status") == "True":
+                out[owner.get("name", "")] = (
+                    f"Kueue: preempted ({pre.get('reason')}): {pre.get('message')}"
+                )
+            elif qr and qr.get("status") == "False":
                 out[owner.get("name", "")] = f"Kueue: {qr.get('message')}"
         return out
 

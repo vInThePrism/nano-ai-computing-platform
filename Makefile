@@ -1,5 +1,5 @@
 # 统一入口：本地和 CI 跑完全相同的命令
-.PHONY: help lint fmt test typecheck check gen-api dev-backend dev-frontend cluster-up cluster-up-lite cluster-down e2e images deploy-kind up
+.PHONY: help lint fmt test typecheck check gen-api sdk dev-backend dev-frontend cluster-up cluster-up-lite cluster-down lab-up demo e2e images deploy-kind up
 
 help:  ## 列出可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -22,6 +22,11 @@ gen-api:  ## 从后端导出 OpenAPI 并生成前端 TS 类型
 	cd backend && uv run python -m miniai.api.export_openapi > ../frontend/src/api/openapi.json
 	cd frontend && npm run gen:api
 
+sdk:  ## 从 OpenAPI 重新生成 Python SDK（sdk/python/miniai-client），CLI 基于它
+	cd backend && uv run python -m miniai.api.export_openapi > ../sdk/python/openapi.json
+	cd sdk/python && uvx openapi-python-client@0.30.0 generate --path openapi.json --meta uv \
+		--config openapi-python-client.yaml --output-path miniai-client --overwrite
+
 dev-backend:  ## 启动后端（http://localhost:8000，API 文档 /docs）
 	cd backend && uv run uvicorn miniai.api.app:app --reload --port 8000
 
@@ -31,14 +36,20 @@ dev-frontend:  ## 启动前端（http://localhost:5173）
 cluster-up:  ## kind + KWOK 假 GPU 节点 + Kueue（需要 Docker）
 	deploy/cluster/up-kind.sh
 
-cluster-up-lite:  ## 仅 KWOK 二进制控制面（不需要 Docker，不含 Kueue）
-	deploy/cluster/up-kwok.sh
+cluster-up-lite:  ## KWOK 二进制控制面 + 本地进程 Kueue + 实验室（不需要 Docker）
+	deploy/cluster/up-kwok.sh --full
+
+lab-up:  ## 在当前集群加上调度实验室（4x8 H800、2 机柜、2 租户 Cohort）
+	deploy/cluster/lab/up.sh
+
+demo:  ## 面试演示：逐个场景讲解并现场验证（DEMO=gang 只跑一个；PAUSE=1 每步停顿）
+	cd backend && uv run python -m miniai.lab $(if $(DEMO),run $(DEMO),all) $(if $(PAUSE),--pause,)
 
 cluster-down:  ## 删除本地集群
 	deploy/cluster/down.sh
 
 e2e:  ## 在当前 kubectl 上下文的集群上跑三种 K8s 模式的端到端测试
-	cd backend && MINIAI_E2E=1 uv run pytest tests/e2e -v
+	cd backend && MINIAI_E2E=1 uv run pytest tests/e2e tests/scenarios -v
 
 up:  ## Docker Compose 一键启动模拟模式（http://localhost:8080）
 	docker compose up --build

@@ -1,0 +1,19 @@
+[project]
+name = "miniai-cli"
+version = "0.1.0"
+description = "Command line for the Nano AI Computing Platform (built on the generated miniai-client SDK)"
+requires-python = ">=3.11"
+dependencies = ["miniai-client"]
+
+[project.scripts]
+miniai = "miniai_cli.main:main"
+
+[tool.uv.sources]
+miniai-client = { path = "../miniai-client", editable = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""

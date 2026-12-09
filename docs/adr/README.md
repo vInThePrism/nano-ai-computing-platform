@@ -20,3 +20,6 @@
 | [0006](0006-kubernetes-integration.md) | K8s 接入：任务即 Job，原生 / Kueue / 平台自调度三种实现，KWOK 模拟 GPU | accepted |
 | [0007](0007-gputask-controller.md) | GPUTask Controller：Go（kubebuilder）与 Python（kopf）两种实现 | accepted |
 | [0008](0008-deployment-and-operations.md) | 交付与运维：多阶段镜像、Compose、Kustomize、探针、Prometheus、节点故障自愈 | accepted |
+| [0009](0009-gang-quota-preemption.md) | 资源治理：Indexed Job 表达分布式作业；Gang、Cohort 配额、整作业抢占交给 Kueue | accepted |
+| [0010](0010-topology-and-dra.md) | 硬件拓扑透传：Kueue TAS（block/rack/host）、机内拓扑感知选卡、DRA 设备约束 | accepted |
+| [0011](0011-observability-and-sdk.md) | 工程闭环：统一身份模型 + DCGM + GPU 健康控制器 + 根因报告；SDK 从 OpenAPI 生成 | accepted |

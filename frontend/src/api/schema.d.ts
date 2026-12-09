@@ -4,6 +4,122 @@
  */
 
 export interface paths {
+    "/api/v1/training-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Training Jobs */
+        get: operations["list_training_jobs"];
+        put?: never;
+        /**
+         * Submit Training Job
+         * @description Submit a gang of `replicas` x `gpus_per_replica` GPUs to the tenant's queue.
+         */
+        post: operations["submit_training_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/training-jobs/{tenant}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Training Job */
+        get: operations["get_training_job"];
+        put?: never;
+        post?: never;
+        /** Cancel Training Job */
+        delete: operations["cancel_training_job"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/training-jobs/{tenant}/{name}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Training Job
+         * @description Simulation only: mark every rank Succeeded (stands in for training finishing).
+         */
+        post: operations["complete_training_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/training-jobs/{tenant}/{name}/diagnosis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Diagnose Training Job
+         * @description Why is it queued / slow / restarted? Control-plane and GPU facts, joined.
+         */
+        get: operations["diagnose_training_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/training-jobs/{tenant}/{name}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Training Job Timeline */
+        get: operations["training_job_timeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dcgm/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dcgm Metrics
+         * @description dcgm-exporter compatible metrics for the lab GPUs (simulated).
+         */
+        get: operations["dcgm_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks": {
         parameters: {
             query?: never;
@@ -12,13 +128,13 @@ export interface paths {
             cookie?: never;
         };
         /** List Tasks */
-        get: operations["list_tasks_api_v1_tasks_get"];
+        get: operations["list_tasks"];
         put?: never;
         /**
          * Submit Task
          * @description Submit a task. It starts RUNNING if GPUs are free, otherwise QUEUED.
          */
-        post: operations["submit_task_api_v1_tasks_post"];
+        post: operations["submit_task"];
         delete?: never;
         options?: never;
         head?: never;
@@ -33,7 +149,7 @@ export interface paths {
             cookie?: never;
         };
         /** Get Task */
-        get: operations["get_task_api_v1_tasks__task_id__get"];
+        get: operations["get_task"];
         put?: never;
         post?: never;
         delete?: never;
@@ -55,7 +171,7 @@ export interface paths {
          * Complete Task
          * @description Mark a RUNNING task completed. Releases its GPUs and triggers scheduling.
          */
-        post: operations["complete_task_api_v1_tasks__task_id__complete_post"];
+        post: operations["complete_task"];
         delete?: never;
         options?: never;
         head?: never;
@@ -75,7 +191,7 @@ export interface paths {
          * Cancel Task
          * @description Cancel a QUEUED or RUNNING task.
          */
-        post: operations["cancel_task_api_v1_tasks__task_id__cancel_post"];
+        post: operations["cancel_task"];
         delete?: never;
         options?: never;
         head?: never;
@@ -90,7 +206,7 @@ export interface paths {
             cookie?: never;
         };
         /** List Nodes */
-        get: operations["list_nodes_api_v1_nodes_get"];
+        get: operations["list_nodes"];
         put?: never;
         post?: never;
         delete?: never;
@@ -107,7 +223,7 @@ export interface paths {
             cookie?: never;
         };
         /** Cluster Summary */
-        get: operations["cluster_summary_api_v1_cluster_get"];
+        get: operations["cluster_summary"];
         put?: never;
         post?: never;
         delete?: never;
@@ -136,6 +252,28 @@ export interface components {
             tasks_by_status: {
                 [key: string]: number;
             };
+        };
+        /** DiagnosisOut */
+        DiagnosisOut: {
+            /** Tenant */
+            tenant: string;
+            /** Job */
+            job: string;
+            /** Root Cause */
+            root_cause: string | null;
+            /** Findings */
+            findings: components["schemas"]["FindingOut"][];
+        };
+        /** FindingOut */
+        FindingOut: {
+            /** Level */
+            level: string;
+            /** Subject */
+            subject: string;
+            /** Fact */
+            fact: string;
+            /** Evidence */
+            evidence: string;
         };
         /** GpuSlot */
         GpuSlot: {
@@ -180,6 +318,15 @@ export interface components {
             /** Task Id */
             task_id?: string | null;
             current_status?: components["schemas"]["TaskStatus"] | null;
+        };
+        /** SpanOut */
+        SpanOut: {
+            /** Name */
+            name: string;
+            /** Start S */
+            start_s: number;
+            /** End S */
+            end_s: number;
         };
         /** TaskCreate */
         TaskCreate: {
@@ -237,6 +384,83 @@ export interface components {
          * @enum {string}
          */
         TaskStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED" | "FAILED";
+        /** TopologyIn */
+        TopologyIn: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "required" | "preferred";
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "block" | "rack" | "host";
+        };
+        /** TrainingJobCreate */
+        TrainingJobCreate: {
+            /**
+             * Name
+             * @example llama-70b-sft
+             */
+            name: string;
+            /**
+             * Tenant
+             * @enum {string}
+             */
+            tenant: "research" | "quant";
+            /**
+             * Replicas
+             * @description Workers (ranks); a gang
+             * @default 1
+             */
+            replicas: number;
+            /**
+             * Gpus Per Replica
+             * @default 8
+             */
+            gpus_per_replica: number;
+            /**
+             * Priority
+             * @default normal
+             * @enum {string}
+             */
+            priority: "low" | "normal" | "high";
+            /** @description Keep all ranks inside one block/rack/host */
+            topology?: components["schemas"]["TopologyIn"] | null;
+            /** Duration S */
+            duration_s?: number | null;
+        };
+        /** TrainingJobOut */
+        TrainingJobOut: {
+            /** Name */
+            name: string;
+            /** Tenant */
+            tenant: string;
+            /** Replicas */
+            replicas: number;
+            /** Gpus Per Replica */
+            gpus_per_replica: number;
+            /** Priority */
+            priority: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "Queued" | "Pending" | "PARTIAL" | "Running" | "Finished";
+            /** Running */
+            running: number;
+            /** Nodes */
+            nodes: string[];
+            /** Racks */
+            racks: string[];
+            /** Cluster Queue */
+            cluster_queue: string | null;
+            /** Preempted */
+            preempted: string | null;
+            /** Reason */
+            reason: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -246,7 +470,402 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    list_tasks_api_v1_tasks_get: {
+    list_training_jobs: {
+        parameters: {
+            query?: {
+                tenant?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingJobOut"][];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    submit_training_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrainingJobCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingJobOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_training_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingJobOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancel_training_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    complete_training_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingJobOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    diagnose_training_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosisOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    training_job_timeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpanOut"][];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dcgm_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_tasks: {
         parameters: {
             query?: {
                 status?: components["schemas"]["TaskStatus"] | null;
@@ -295,7 +914,7 @@ export interface operations {
             };
         };
     };
-    submit_task_api_v1_tasks_post: {
+    submit_task: {
         parameters: {
             query?: never;
             header?: never;
@@ -346,7 +965,7 @@ export interface operations {
             };
         };
     };
-    get_task_api_v1_tasks__task_id__get: {
+    get_task: {
         parameters: {
             query?: never;
             header?: never;
@@ -395,7 +1014,7 @@ export interface operations {
             };
         };
     };
-    complete_task_api_v1_tasks__task_id__complete_post: {
+    complete_task: {
         parameters: {
             query?: never;
             header?: never;
@@ -444,7 +1063,7 @@ export interface operations {
             };
         };
     };
-    cancel_task_api_v1_tasks__task_id__cancel_post: {
+    cancel_task: {
         parameters: {
             query?: never;
             header?: never;
@@ -493,7 +1112,7 @@ export interface operations {
             };
         };
     };
-    list_nodes_api_v1_nodes_get: {
+    list_nodes: {
         parameters: {
             query?: never;
             header?: never;
@@ -540,7 +1159,7 @@ export interface operations {
             };
         };
     };
-    cluster_summary_api_v1_cluster_get: {
+    cluster_summary: {
         parameters: {
             query?: never;
             header?: never;

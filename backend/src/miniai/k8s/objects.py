@@ -36,6 +36,7 @@ A_DURATION = f"{DOMAIN}/duration"  # KWOK stage: pod -> Succeeded after this del
 A_SEQ = f"{DOMAIN}/seq"
 KUEUE_QUEUE = "kueue.x-k8s.io/queue-name"
 KUEUE_TAS_REQUIRED = "kueue.x-k8s.io/podset-required-topology"
+KUEUE_PRIORITY_CLASS = "kueue.x-k8s.io/priority-class"
 HOSTNAME = "kubernetes.io/hostname"
 MANAGER = "miniai"
 
@@ -60,6 +61,26 @@ class JobSpec:
     seq: int = 0
 
 
+POD_FAILURE_POLICY: dict[str, Any] = {
+    "rules": [
+        {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]},
+        {
+            "action": "FailJob",
+            "onExitCodes": {"operator": "In", "values": list(range(1, 128))},
+        },
+    ]
+}
+
+
+def priority_tier(value: int) -> str:
+    """Platform priority 0-100 -> WorkloadPriorityClass tier (Kueue needs a named class)."""
+    if value >= 70:
+        return "high"
+    if value >= 30:
+        return "normal"
+    return "low"
+
+
 def job_name(task_id: str) -> str:
     return f"task-{task_id}"
 
@@ -78,6 +99,9 @@ def build_job(
         pod_annotations[A_DURATION] = f"{int(spec.duration_s * 1000)}ms"
     if mode is QueueMode.KUEUE:
         labels[KUEUE_QUEUE] = local_queue
+        # Kueue ignores our annotation; it orders and preempts by the
+        # WorkloadPriorityClass named in this label (deploy/cluster/priorities.yaml).
+        labels[KUEUE_PRIORITY_CLASS] = f"miniai-{priority_tier(spec.priority)}"
         # Topology-Aware Scheduling: all pods of the PodSet on one host, so Kueue
         # only admits when a *single node* has room (quota alone is cluster-wide).
         pod_annotations[KUEUE_TAS_REQUIRED] = HOSTNAME
@@ -126,14 +150,16 @@ def build_job(
         "spec": {
             # Queue modes hold the Job back until admitted. Native lets it go now.
             "suspend": mode is not QueueMode.NATIVE,
-            "backoffLimit": 0,
+            "backoffLimit": 3,
             # Node failure recovery: a pod killed because its node died/was drained
             # gets condition DisruptionTarget. Ignore => not counted against
             # backoffLimit, the Job controller just creates a replacement pod.
-            # Genuine application failures (exit != 0) still fail the task.
-            "podFailurePolicy": {
-                "rules": [{"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}]
-            },
+            # Exit codes follow Kubeflow's ExitCode restart policy: 1-127 is the
+            # program's own error (fail now, retrying will not help); 128+ means it
+            # was killed by a signal (137 SIGKILL, 143 SIGTERM: preemption, OOM,
+            # suspension), which is retried up to backoffLimit. Without that split a
+            # task preempted by Kueue - whose pod exits 137 - would be marked FAILED.
+            "podFailurePolicy": POD_FAILURE_POLICY,
             "ttlSecondsAfterFinished": 86_400,
             "template": {
                 "metadata": {"labels": labels, "annotations": pod_annotations},

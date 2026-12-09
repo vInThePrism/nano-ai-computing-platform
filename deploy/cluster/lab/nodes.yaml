@@ -1,0 +1,118 @@
+# "Lab" pool for the scheduling scenarios (tests/scenarios, demo).
+#
+#   block-1
+#   ├── rack-1: h800-r1-n1 (8 GPU), h800-r1-n2 (8 GPU)
+#   └── rack-2: h800-r2-n1 (8 GPU), h800-r2-n2 (8 GPU)        = 32 H800
+#
+# Separate from node-a/node-b (the take-home's 4+2 cluster) by an extra taint
+# miniai.io/pool=lab:NoSchedule, so the original e2e tests never see these nodes
+# and lab workloads never land on node-a/node-b.
+# Block/rack labels are what a real cluster would get from the cloud provider
+# or from NVIDIA's network topology labeller; Kueue TAS reads them.
+apiVersion: v1
+kind: Node
+metadata:
+  name: h800-r1-n1
+  annotations:
+    kwok.x-k8s.io/node: fake
+  labels:
+    type: kwok
+    kubernetes.io/hostname: h800-r1-n1
+    kubernetes.io/os: linux
+    miniai.io/pool: lab
+    nvidia.com/gpu.product: NVIDIA-H800
+    nvidia.com/gpu.count: "8"
+    cloud.miniai.io/block: block-1
+    cloud.miniai.io/rack: rack-1
+spec:
+  taints:
+  - key: kwok.x-k8s.io/node
+    value: fake
+    effect: NoSchedule
+  - key: miniai.io/pool
+    value: lab
+    effect: NoSchedule
+status:
+  allocatable: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}
+  capacity: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}
+---
+apiVersion: v1
+kind: Node
+metadata:
+  name: h800-r1-n2
+  annotations:
+    kwok.x-k8s.io/node: fake
+  labels:
+    type: kwok
+    kubernetes.io/hostname: h800-r1-n2
+    kubernetes.io/os: linux
+    miniai.io/pool: lab
+    nvidia.com/gpu.product: NVIDIA-H800
+    nvidia.com/gpu.count: "8"
+    cloud.miniai.io/block: block-1
+    cloud.miniai.io/rack: rack-1
+spec:
+  taints:
+  - key: kwok.x-k8s.io/node
+    value: fake
+    effect: NoSchedule
+  - key: miniai.io/pool
+    value: lab
+    effect: NoSchedule
+status:
+  allocatable: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}
+  capacity: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}
+---
+apiVersion: v1
+kind: Node
+metadata:
+  name: h800-r2-n1
+  annotations:
+    kwok.x-k8s.io/node: fake
+  labels:
+    type: kwok
+    kubernetes.io/hostname: h800-r2-n1
+    kubernetes.io/os: linux
+    miniai.io/pool: lab
+    nvidia.com/gpu.product: NVIDIA-H800
+    nvidia.com/gpu.count: "8"
+    cloud.miniai.io/block: block-1
+    cloud.miniai.io/rack: rack-2
+spec:
+  taints:
+  - key: kwok.x-k8s.io/node
+    value: fake
+    effect: NoSchedule
+  - key: miniai.io/pool
+    value: lab
+    effect: NoSchedule
+status:
+  allocatable: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}
+  capacity: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}
+---
+apiVersion: v1
+kind: Node
+metadata:
+  name: h800-r2-n2
+  annotations:
+    kwok.x-k8s.io/node: fake
+  labels:
+    type: kwok
+    kubernetes.io/hostname: h800-r2-n2
+    kubernetes.io/os: linux
+    miniai.io/pool: lab
+    nvidia.com/gpu.product: NVIDIA-H800
+    nvidia.com/gpu.count: "8"
+    cloud.miniai.io/block: block-1
+    cloud.miniai.io/rack: rack-2
+spec:
+  taints:
+  - key: kwok.x-k8s.io/node
+    value: fake
+    effect: NoSchedule
+  - key: miniai.io/pool
+    value: lab
+    effect: NoSchedule
+status:
+  allocatable: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}
+  capacity: {cpu: "128", memory: 2Ti, pods: "110", nvidia.com/gpu: "8"}

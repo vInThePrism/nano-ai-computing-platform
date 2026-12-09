@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     k8s_namespace: str = "miniai"
     k8s_image: str = "busybox:1.36"
     k8s_local_queue: str = "gpu-queue"
+    k8s_node_selector: str = "miniai.io/pool notin (lab)"
+    """Nodes this platform schedules onto (label selector)."""
     k8s_simulate: bool = True
     """Add KWOK tolerations so tasks run on the simulated GPU nodes."""
 

@@ -1,0 +1,51 @@
+# Two kinds of priority, on purpose kept separate.
+#
+# WorkloadPriorityClass (Kueue): priority of a *whole job* in the queue. Kueue
+#   uses it to order admission and to pick which admitted job to preempt; a
+#   preempted job is suspended as a unit (all its pods go away together).
+#   Selected by label kueue.x-k8s.io/priority-class on the Job.
+#
+# PriorityClass (core Kubernetes): priority of a *single pod* for kube-scheduler.
+#   Preemption removes individual pods, which for a multi-pod training job means
+#   "one worker killed, the rest hang". The lab scenario
+#   `native_priority_breaks_gang` shows exactly that.
+#
+# The platform's 0-100 priority is mapped onto three tiers (objects.priority_tier).
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: miniai-low
+value: 100
+description: "batch / experiments, preemptible"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: miniai-normal
+value: 500
+description: "default"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: miniai-high
+value: 1000
+description: "deadline-bound production training"
+---
+# Pod-level classes, used only by the native-mode contrast scenario.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: miniai-pod-low
+value: 100
+preemptionPolicy: Never
+globalDefault: false
+description: "lab: low-priority pods"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: miniai-pod-high
+value: 1000
+globalDefault: false
+description: "lab: high-priority pods (may preempt lower ones)"

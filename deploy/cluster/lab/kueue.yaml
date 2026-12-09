@@ -1,0 +1,112 @@
+# Kueue objects for the "lab" pool: two teams sharing 32 H800 GPUs.
+#
+#               Cohort "lab"  (32 GPUs in total)
+#              /                               \
+#   ClusterQueue research                ClusterQueue quant
+#     nominal 16 (guaranteed)              nominal 16 (guaranteed)
+#     may borrow up to 16 more             may borrow up to 16 more
+#           |                                    |
+#   LocalQueue team-research/gpu         LocalQueue team-quant/gpu    
+#
+# What each knob demonstrates (tests/scenarios, `make demo`):
+#   nominalQuota          guaranteed share: what a team always gets back
+#   borrowingLimit        idle GPUs of the other team can be used (no static ceiling)
+#   reclaimWithinCohort   the lender takes its GPUs back by preempting borrowed work
+#   withinClusterQueue    inside one team, higher priority preempts lower priority
+#   WorkloadPriorityClass priority of a *whole job* for Kueue; separate from the
+#                         Pod PriorityClass that kube-scheduler uses for eviction
+#   Topology (block/rack/hostname)  Topology-Aware Scheduling: Kueue admits a
+#                         gang only where its pods fit inside one rack (or host)
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Topology
+metadata:
+  name: datacenter
+spec:
+  levels:
+  - nodeLabel: cloud.miniai.io/block
+  - nodeLabel: cloud.miniai.io/rack
+  - nodeLabel: kubernetes.io/hostname
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: h800
+spec:
+  nodeLabels:
+    miniai.io/pool: lab
+    nvidia.com/gpu.product: NVIDIA-H800
+  topologyName: datacenter
+  tolerations:
+  - {key: kwok.x-k8s.io/node, operator: Exists, effect: NoSchedule}
+  - {key: miniai.io/pool, operator: Equal, value: lab, effect: NoSchedule}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Cohort
+metadata:
+  name: lab
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: research
+spec:
+  cohortName: lab
+  namespaceSelector:
+    matchLabels: {miniai.io/tenant: research}
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    reclaimWithinCohort: Any
+    withinClusterQueue: LowerPriority
+  resourceGroups:
+  - coveredResources: ["nvidia.com/gpu"]
+    flavors:
+    - name: h800
+      resources:
+      - {name: nvidia.com/gpu, nominalQuota: 16, borrowingLimit: 16}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: quant
+spec:
+  cohortName: lab
+  namespaceSelector:
+    matchLabels: {miniai.io/tenant: quant}
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    reclaimWithinCohort: Any
+    withinClusterQueue: LowerPriority
+  resourceGroups:
+  - coveredResources: ["nvidia.com/gpu"]
+    flavors:
+    - name: h800
+      resources:
+      - {name: nvidia.com/gpu, nominalQuota: 16, borrowingLimit: 16}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-research
+  labels: {miniai.io/tenant: research}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-quant
+  labels: {miniai.io/tenant: quant}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: gpu
+  namespace: team-research
+spec:
+  clusterQueue: research
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: gpu
+  namespace: team-quant
+spec:
+  clusterQueue: quant
