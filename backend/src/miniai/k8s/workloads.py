@@ -111,6 +111,11 @@ class Topology:
         return key, LEVELS[self.level]
 
 
+MULTUS_NETWORKS = "k8s.v1.cni.cncf.io/networks"
+RDMA_NAD_PREFIX = "rdma-rail-"
+RDMA_RESOURCE_PREFIX = "nvidia.com/rdma_rail_"
+
+
 @dataclass(frozen=True, slots=True)
 class TrainingJob:
     name: str
@@ -127,7 +132,12 @@ class TrainingJob:
     """Pin to one node (lab scenarios use it to create fragmentation on purpose)."""
     pool: Pool = "lab"
     runtime_class: str | None = None
-    """e.g. "kata-qemu" for VM-isolated tenants (not run in the lab)."""
+    """e.g. "kata-qemu-nvidia-gpu" for VM-isolated tenants (lab scenario: kata)."""
+    node_selector: dict[str, str] = field(default_factory=dict)
+    """Extra node labels to require (merged into the pool selector)."""
+    rdma_rails: int = 0
+    """GPUDirect RDMA: one SR-IOV VF per rail (deploy/cluster/network/multus-sriov.yaml)."""
+    """Extra node labels to require (merged into the pool selector)."""
     labels: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -166,7 +176,7 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
         "containers": [container],
-        "nodeSelector": {POOL_LABEL: job.pool},
+        "nodeSelector": {**job.node_selector, POOL_LABEL: job.pool},
         "tolerations": pool_tolerations(job.pool),
     }
     if job.resource_claim_template:
@@ -178,6 +188,18 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
         pod_spec["nodeSelector"][LEVELS["host"]] = job.node_name
     if job.runtime_class:
         pod_spec["runtimeClassName"] = job.runtime_class
+    if job.rdma_rails:
+        # Secondary interfaces: the default (Cilium) network stays for control
+        # traffic; NCCL gets one VF per rail through Multus + SR-IOV CNI.
+        pod_annotations[MULTUS_NETWORKS] = ",".join(
+            f"{RDMA_NAD_PREFIX}{i}" for i in range(job.rdma_rails)
+        )
+        limits = container["resources"].setdefault("limits", {})
+        for i in range(job.rdma_rails):
+            limits[f"{RDMA_RESOURCE_PREFIX}{i}"] = "1"
+        # RDMA pins memory for DMA: needs IPC_LOCK (or a raised memlock limit).
+        container["securityContext"] = {"capabilities": {"add": ["IPC_LOCK"]}}
+        container["env"] = [{"name": "NCCL_IB_HCA", "value": "mlx5"}]
 
     if admission is Admission.KUEUE:
         labels[KUEUE_QUEUE] = POOL_QUEUE[job.pool]

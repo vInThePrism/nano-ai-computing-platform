@@ -161,3 +161,29 @@ def test_ray_job_is_one_kueue_workload_with_head_and_gpu_workers() -> None:
     w = workers["template"]["spec"]["containers"][0]
     assert w["resources"]["limits"]["nvidia.com/gpu"] == "8"
     assert workers["template"]["metadata"]["labels"]["miniai.io/job"] == "sweep"
+
+
+def test_node_selector_merges_with_pool_and_cannot_override_it() -> None:
+    kata = {"katacontainers.io/kata-runtime": "true"}
+    job = TrainingJob("k", "research", node_selector={**kata, "miniai.io/pool": "x"})
+    pod = build_training_job(job, Admission.KUEUE)["spec"]["template"]["spec"]
+    assert pod["nodeSelector"] == {**kata, "miniai.io/pool": "lab"}
+
+
+def test_rdma_rails_add_one_sriov_vf_per_rail_via_multus() -> None:
+    body = build_training_job(TrainingJob("r", "research", 2, 8, rdma_rails=4), Admission.KUEUE)
+    tmpl = body["spec"]["template"]
+    c = tmpl["spec"]["containers"][0]
+    assert tmpl["metadata"]["annotations"]["k8s.v1.cni.cncf.io/networks"] == (
+        "rdma-rail-0,rdma-rail-1,rdma-rail-2,rdma-rail-3"
+    )
+    assert c["resources"]["limits"] == {
+        "nvidia.com/gpu": "8",
+        **{f"nvidia.com/rdma_rail_{i}": "1" for i in range(4)},
+    }
+    assert "IPC_LOCK" in c["securityContext"]["capabilities"]["add"]
+
+
+def test_no_rdma_means_no_secondary_networks() -> None:
+    tmpl = build_training_job(TrainingJob("r", "research"), Admission.KUEUE)["spec"]["template"]
+    assert "k8s.v1.cni.cncf.io/networks" not in (tmpl["metadata"].get("annotations") or {})
