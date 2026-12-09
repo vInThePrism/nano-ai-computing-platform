@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator
+from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, status
@@ -14,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry
 from prometheus_fastapi_instrumentator import Instrumentator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from miniai.core import (
     PLACEMENTS,
@@ -111,6 +113,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Nano AI Computing Platform",
         version="0.1.0",
         lifespan=lifespan,
+        # operationId = function name, so generated SDKs get submit_training_job()
+        # instead of submit_training_job_api_v1_training_jobs_post().
+        generate_unique_id_function=lambda route: route.name,
         responses={404: {"model": Problem}, 409: {"model": Problem}, 422: {"model": Problem}},
     )
     app.state.settings = settings
@@ -128,6 +133,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Instrumentator(
         registry=registry, excluded_handlers=["/metrics", "/healthz", "/readyz"]
     ).instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
+
+    # Distributed training jobs on the lab pool (Kueue); needs a cluster at call time.
+    from .training import router as training_router
+
+    app.include_router(training_router)
 
     @app.post("/api/v1/tasks", status_code=status.HTTP_201_CREATED, tags=["tasks"])
     def submit_task(body: TaskCreate, rm: RM) -> TaskOut:
@@ -231,6 +241,12 @@ def _install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(InvalidRequestError)
     async def invalid(_: Request, exc: InvalidRequestError) -> JSONResponse:
         return _problem(422, "Invalid task request", str(exc))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        # Every error is problem+json, including HTTPException from routers: the
+        # generated SDK parses error bodies by the declared Problem schema.
+        return _problem(exc.status_code, HTTPStatus(exc.status_code).phrase, str(exc.detail))
 
     @app.exception_handler(RequestValidationError)
     async def validation(_: Request, exc: RequestValidationError) -> JSONResponse:
