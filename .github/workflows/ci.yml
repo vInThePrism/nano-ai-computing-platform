@@ -64,6 +64,9 @@ jobs:
     needs: backend
     steps:
       - uses: actions/checkout@v4
+      # Three kind clusters (manager + 2 MultiKueue workers) exhaust the
+      # runner's default inotify instances: the third cluster's pods crash.
+      - run: sudo sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=1048576
       - uses: helm/kind-action@v1
         with:
           cluster_name: miniai
