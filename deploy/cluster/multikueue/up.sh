@@ -16,6 +16,22 @@ cd "$(dirname "$0")/.."
 source versions.env
 MANAGER="$(kubectl config current-context)"
 DCS=(dc-east dc-west); NODES=(1 2)
+# kind: copy the kwok/kueue images the manager node already pulled into a
+# worker cluster, instead of every cluster pulling them again (on a CI runner
+# the third cluster's pulls were slow enough to time out the rollout).
+sideload() {  # worker cluster name
+  local src="${MANAGER#kind-}-control-plane" tar ref
+  tar="$(mktemp)"
+  for ref in $(docker exec "$src" ctr -n k8s.io images ls -q | grep -E '/(kwok|kueue)[^@]*:' || true); do
+    docker exec "$src" ctr -n k8s.io images export --platform linux/amd64 - "$ref" > "$tar" &&
+      kind load image-archive "$tar" --name "$1" >/dev/null && echo "   preloaded $ref"
+  done
+  rm -f "$tar"
+}
+rollout() {  # context namespace deployment
+  kubectl --context "$1" -n "$2" rollout status "deployment/$3" --timeout=300s || {
+    kubectl --context "$1" -n "$2" describe pods | tail -40; return 1; }
+}
 render() { python3 -c 'import os,sys; print(os.path.expandvars(open(sys.argv[1]).read()))' "$1"; }
 
 case "$MANAGER" in kwok-*) RT=kwok ;; kind-*) RT=kind ;; *) echo "unsupported context $MANAGER" >&2; exit 1 ;; esac
@@ -49,11 +65,12 @@ for i in "${!DCS[@]}"; do
       kind create cluster --name "$NAME" --image "$KIND_NODE_IMAGE" --wait 120s
     kubectl config use-context "$MANAGER" >/dev/null   # kind switched it
     CTX="kind-$NAME"
+    sideload "$NAME"
     kubectl --context "$CTX" apply -f "https://github.com/kubernetes-sigs/kwok/releases/download/$KWOK_VERSION/kwok.yaml"
-    kubectl --context "$CTX" -n kube-system rollout status deployment/kwok-controller --timeout=180s
+    rollout "$CTX" kube-system kwok-controller
     kubectl --context "$CTX" apply -f kwok-stages.yaml
     kubectl --context "$CTX" apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/$KUEUE_VERSION/manifests.yaml"
-    kubectl --context "$CTX" -n kueue-system rollout status deployment/kueue-controller-manager --timeout=300s
+    rollout "$CTX" kueue-system kueue-controller-manager
     kubectl --context "$CTX" apply -f priorities.yaml >/dev/null
     # --internal: the API address as seen from other kind nodes (the manager's Kueue pod)
     KCFG="$(kind get kubeconfig --internal --name "$NAME")"
