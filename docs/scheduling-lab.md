@@ -43,7 +43,7 @@ Cohort "lab"
 | 静态 ResourceQuota 是死天花板，Cohort 保底 + 借用 + 收回 | `DEMO=cohort` | `deploy/cluster/lab/kueue.yaml` | research 借满 32 卡 → quant 来了，正好收回 2 个借出的作业，原因 `InCohortReclamation` → quant 结束后自动重新借 |
 | 整作业级抢占 + checkpoint | `DEMO=priority` | `deploy/cluster/priorities.yaml`（WorkloadPriorityClass）| 低优先级作业 2 个 rank 一起挂起（`InClusterQueue`），保底内的作业不受影响 |
 | 原生 PriorityClass 误杀单个 Pod | `DEMO=native-preemption` | 对照组 | 4 rank 作业被杀 1 个，剩 3 个占着 24 卡空等 |
-| 高频调度逻辑下沉到 Scheduler Framework | （讲解）| ADR-0009 "什么时候推翻" | 准入层视图与放置不一致成为常态时，Gang 下沉到 Permit 阶段 |
+| Gang 放在哪一层：调度层（Coscheduling / 1.35 原生 Workload API）vs 准入层（Kueue） | `DEMO=gang-layers` | `scheduler/`（miniai-scheduler）、`Admission.COSCHEDULING / WORKLOAD_API`，ADR-0012 | 一台机器被占时 4x8 作业 0 个绑定（3 个停在 Permit）；同时 1x4 小任务也调度不上（调度层 Gang 等待时预留资源，Kueue 不预留）；空出后 4 个一起绑定 |
 
 测试中顺带发现并修复的真问题：被 Kueue 抢占的 Pod 以 137 退出，旧的 podFailurePolicy 会把整个作业判 Failed。
 现在按 Kubeflow ExitCode 策略区分"程序错误（1–127）"和"被信号杀死（128+）"。
@@ -54,6 +54,7 @@ Cohort "lab"
 |---|---|---|---|
 | 跨节点：Block / Rack / Host 层级标签，作业收拢在同机柜 | `DEMO=topology` | Kueue `Topology` 对象 + `podset-required/preferred-topology` | preferred 跨机柜放下；required 在总空闲足够时仍拒绝，原因"只能放下 2 个中的 1 个"；腾出 rack-2 后两个 worker 同落 rack-2 |
 | 单机内：`gpu: 4` 和"4 个苹果"没区别 | `DEMO=nvlink`（离线，不需要集群）| `core/gputopo.py`，`lab/sim.py` | 同一负载回放：2 卡作业拿到 NVLink 对 64% → 91%，跨 socket 29% → 10%；属性测试证明结果最优且永不劣于按序号 |
+| Scheduler Framework 打分插件：同作业收拢一个机柜、柜内装箱 | `DEMO=rack-packing` | `scheduler/pkg/gangtopology`（Go） | 3x4 全进 rack-1、2x8 拿到整个 rack-2；Go 回放 2000 个作业：大作业放下 36 → 92，同机柜比例 10% → 80% |
 | Device Plugin + Topology Manager 是亡羊补牢，DRA 在选节点时一步到位 | `DEMO=dra` | `deploy/cluster/lab/dra.yaml` | r1-n1 空 4 卡但分散在 4 个 PCIe Root；"2 GPU + 1 RDMA 网卡同 Root"的 claim 落到 r2-n2 的 GPU 6/7 + nic-6；第二个 claim 宁可 Pending 也不凑合 |
 | Multus + SR-IOV + RDMA，GPU 与网卡同 PCIe Switch；Kata 的 VFIO 代价 | （讲解）| ADR-0010 "网络与隔离"；`TrainingJob.runtime_class` | DRA 场景的 `matchAttribute: resource.kubernetes.io/pcieRoot` 就是"GPU 和网卡同交换机"的声明式写法 |
 
@@ -71,6 +72,8 @@ Cohort "lab"
 **追问 1：Gang 放准入层（Kueue）和调度器层（Volcano / Coscheduling）有什么区别？**
 侵入性 vs. 物理碎片感知。证据：`gang` 场景里 Kueue 不创建排队作业的 Pod；但准入只看配额和拓扑域容量，
 所以配置了 `waitForPodsReady`（`deploy/cluster/kueue/config-extra.yaml`）和 TAS 兜底。详见 ADR-0009。
+现在三种都能当场对比：`gang-layers` 场景里调度层 Gang（Coscheduling、1.35 原生 Workload API）保证每个 Pod 真的有节点，
+但等待时把机器预留着，连 1x4 的小任务都进不来；Kueue 的排队作业不占任何资源。结论是两层叠加，详见 ADR-0012。
 
 **追问 2：为什么不能让大任务直接触发云上买卡？**
 半成品空转烧钱：4 节点任务先放行 2 个 Pod 去触发扩容，只扩出 1 台，剩下的卡全在干烧。
@@ -85,7 +88,8 @@ Cohort "lab"
 
 1. `make demo DEMO=gang PAUSE=1` —— 死锁和整作业准入，一屏讲清范式错配；
 2. `DEMO=native-preemption` 紧接 `DEMO=priority` —— 爆炸半径对比；
-3. `DEMO=cohort` —— 借用和收回；
+3. `DEMO=cohort` —— 借用和收回；`DEMO=gang-layers` —— 追问 1 的现场答案；
+   `DEMO=rack-packing` —— 自己写的调度插件；
 4. `DEMO=nvlink` —— 量化数字；`DEMO=dra` —— 下一代解法；
 5. `DEMO=gpu-fault` —— 以 ROOT CAUSE 那一行收尾，接到 Logical MFU / Nsight 归因的经验。
 
