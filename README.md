@@ -19,7 +19,7 @@
 - [测试](#测试)
 - [仓库结构](#仓库结构)
 - [已知限制](#已知限制)
-- 其他文档：[调度实验室：讲解 ↔ 代码 ↔ 演示](docs/scheduling-lab.md) · [Kubernetes 设计说明（任务四）](docs/kubernetes.md) · [AI 使用说明](docs/ai-usage.md) · [ADR 索引](docs/adr/README.md) · [开发约定](CONTRIBUTING.md)
+- 其他文档：[面试主线：一家 AI 公司的一天（`make story`）](docs/story.md) · [调度实验室：讲解 ↔ 代码 ↔ 演示](docs/scheduling-lab.md) · [Kubernetes 设计说明（任务四）](docs/kubernetes.md) · [AI 使用说明](docs/ai-usage.md) · [ADR 索引](docs/adr/README.md) · [开发约定](CONTRIBUTING.md)
 
 ## 功能一览
 
@@ -147,6 +147,8 @@ kubectl apply -f config/samples/                  # 另开一个终端
 kubectl -n miniai get gputasks                    # NAME  GPUS  PHASE  NODE ...
 # 或者用 Python 实现：cd backend && uv run --extra controller kopf run -m miniai.controller.gputask_kopf -n miniai
 ```
+
+面试主线演示：`make story PAUSE=1`（训推混部的一天，五场事故，每场先惨剧后救场，讲稿见 [docs/story.md](docs/story.md)）。
 
 调度实验室演示：`make demo`（全部场景）或 `make demo DEMO=gang PAUSE=1`（单个场景、每步停顿），讲解对照见 [docs/scheduling-lab.md](docs/scheduling-lab.md)。
 

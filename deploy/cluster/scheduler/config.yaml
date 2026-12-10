@@ -37,3 +37,28 @@ profiles:
         resources:
         - name: nvidia.com/gpu
           weight: 1
+# Third profile, for the "fragmentation" scenario (12:00 in docs/story.md):
+# the stock LeastAllocated *spread*, but scored on GPUs. The default profile
+# scores only cpu/memory, and with the 100m/200Mi "non-zero" defaults on a
+# 128-core node every node ties, so GPU pods land at random; this makes the
+# spread the default intends deterministic. All profiles of one scheduler must
+# share the queueSort plugin, hence Coscheduling here too (a no-op for pods
+# without a pod group) with the same args.
+- schedulerName: miniai-spread
+  plugins:
+    queueSort:
+      enabled:
+      - name: Coscheduling
+      disabled:
+      - name: "*"
+  pluginConfig:
+  - name: Coscheduling
+    args:
+      permitWaitingTimeSeconds: 20
+  - name: NodeResourcesFit
+    args:
+      scoringStrategy:
+        type: LeastAllocated
+        resources:
+        - name: nvidia.com/gpu
+          weight: 1
