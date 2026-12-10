@@ -64,15 +64,27 @@ jobs:
     needs: backend
     steps:
       - uses: actions/checkout@v4
+      # Three kind clusters (manager + 2 MultiKueue workers) exhaust the
+      # runner's default inotify instances: the third cluster's pods crash.
+      - run: sudo sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=1048576
       - uses: helm/kind-action@v1
         with:
           cluster_name: miniai
           node_image: kindest/node:v1.35.0
+          config: deploy/cluster/kind-config.yaml
       - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: scheduler/go.mod
+          cache-dependency-path: scheduler/go.sum
       - run: deploy/cluster/up-kind.sh
+      - name: MultiKueue worker datacenters (two more kind clusters)
+        run: deploy/cluster/multikueue/up.sh
       - run: cd backend && uv sync --locked --all-extras
       - name: e2e (3 queue modes) + lab scenarios (gang, cohort, preemption, TAS, DRA, GPU fault)
         run: make e2e
+      - name: Tenant NetworkPolicy, real packets on kindnet (same tenant OK, other tenant BLOCKED)
+        run: deploy/cluster/network/verify.sh
       - name: Generated SDK + miniai CLI against the live API
         run: sdk/python/miniai-cli/smoke.sh
       - name: Deploy the platform itself into the cluster and drive it through its API
@@ -99,11 +111,45 @@ jobs:
         if: failure()
         run: |
           kubectl get nodes,pods,jobs -A -o wide
-          kubectl get workloads,clusterqueues -A || true
+          kubectl get workloads.kueue.x-k8s.io,clusterqueues,podgroups -A || true
+          kubectl get workloads.scheduling.k8s.io -A || true
+          kubectl get multikueueclusters -o yaml || true
+          kubectl get rayjobs,rayclusters,provisioningrequests -A || true
+          tail -50 ~/.cache/miniai-kuberay/kuberay.log || true
+          tail -100 ~/.cache/miniai-scheduler/scheduler.log || true
           kubectl get resourceclaims -A -o wide || true
+          kubectl get networkpolicies,runtimeclasses -A || true
           cat /tmp/miniai-cli-smoke.log || true
           kubectl -n kueue-system logs deploy/kueue-controller-manager --tail=100 || true
           kubectl -n miniai logs deploy/backend --tail=100 || true
+
+  observability-rules:
+    name: Prometheus rules (promtool check + unit tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: promtool check rules / test rules
+        run: |
+          docker run --rm -v "$PWD/deploy/observability/prometheus:/rules" -w /rules \
+            --entrypoint promtool prom/prometheus:v3.16.0 check rules rules.yaml
+          docker run --rm -v "$PWD/deploy/observability/prometheus:/rules" -w /rules \
+            --entrypoint promtool prom/prometheus:v3.16.0 test rules rules.test.yaml
+
+  scheduler-plugin:
+    name: miniai-scheduler plugin (Go, unit + replay)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scheduler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: scheduler/go.mod
+          cache-dependency-path: scheduler/go.sum
+      - run: go vet ./...
+      - run: go test -v ./...
+      - run: go build ./cmd/miniai-scheduler
 
   controller-go:
     name: GPUTask controller (Go, envtest)

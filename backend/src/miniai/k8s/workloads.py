@@ -45,11 +45,23 @@ TAS_PREFERRED = "kueue.x-k8s.io/podset-preferred-topology"
 # Not "default": Kueue's LocalQueueDefaulting would then capture the native-mode
 # contrast Jobs (which deliberately carry no queue label) too.
 LOCAL_QUEUE = "gpu"
-LAB_POOL = {"miniai.io/pool": "lab"}
-LAB_TOLERATIONS = [
-    {"key": "kwok.x-k8s.io/node", "operator": "Exists", "effect": "NoSchedule"},
-    {"key": "miniai.io/pool", "operator": "Equal", "value": "lab", "effect": "NoSchedule"},
-]
+POOL_LABEL = "miniai.io/pool"
+Pool = Literal["lab", "elastic", "global"]
+POOL_QUEUE: dict[str, str] = {"lab": LOCAL_QUEUE, "elastic": "gpu-burst", "global": "gpu-global"}
+"""LocalQueue per node pool: the fixed lab pool; cloud burst nodes bought on
+demand through a ProvisioningRequest (deploy/cluster/autoscaling/elastic.yaml);
+or any worker datacenter through MultiKueue (deploy/cluster/multikueue/)."""
+
+
+def pool_tolerations(pool: str) -> list[dict[str, str]]:
+    return [
+        {"key": "kwok.x-k8s.io/node", "operator": "Exists", "effect": "NoSchedule"},
+        {"key": POOL_LABEL, "operator": "Equal", "value": pool, "effect": "NoSchedule"},
+    ]
+
+
+LAB_POOL = {POOL_LABEL: "lab"}
+LAB_TOLERATIONS = pool_tolerations("lab")
 
 # Topology levels -> node labels (must match deploy/cluster/lab/kueue.yaml Topology).
 LEVELS: dict[str, str] = {
@@ -62,8 +74,23 @@ Priority = Literal["low", "normal", "high"]
 
 
 class Admission(StrEnum):
+    """Where the all-or-nothing decision for a gang is made."""
+
     KUEUE = "kueue"
+    """Admission layer: Kueue un-suspends the whole Job once quota (and TAS) fit."""
     NATIVE = "native"
+    """Nowhere: kube-scheduler places pods one by one (the contrast)."""
+    COSCHEDULING = "coscheduling"
+    """Scheduler layer, out-of-tree: miniai-scheduler (Coscheduling Permit +
+    GangTopology Score) binds the PodGroup together or not at all."""
+    WORKLOAD_API = "workload-api"
+    """Scheduler layer, in-tree: Kubernetes 1.35 alpha Workload API +
+    GangScheduling plugin of the stock kube-scheduler."""
+
+
+SCHEDULER_NAME = "miniai-scheduler"
+POD_GROUP_LABEL = "scheduling.x-k8s.io/pod-group"
+WORKLOAD_POD_GROUP = "workers"
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +111,11 @@ class Topology:
         return key, LEVELS[self.level]
 
 
+MULTUS_NETWORKS = "k8s.v1.cni.cncf.io/networks"
+RDMA_NAD_PREFIX = "rdma-rail-"
+RDMA_RESOURCE_PREFIX = "nvidia.com/rdma_rail_"
+
+
 @dataclass(frozen=True, slots=True)
 class TrainingJob:
     name: str
@@ -98,8 +130,14 @@ class TrainingJob:
     """DRA: request devices through a ResourceClaimTemplate instead of a GPU count."""
     node_name: str | None = None
     """Pin to one node (lab scenarios use it to create fragmentation on purpose)."""
+    pool: Pool = "lab"
     runtime_class: str | None = None
-    """e.g. "kata-qemu" for VM-isolated tenants (not run in the lab)."""
+    """e.g. "kata-qemu-nvidia-gpu" for VM-isolated tenants (lab scenario: kata)."""
+    node_selector: dict[str, str] = field(default_factory=dict)
+    """Extra node labels to require (merged into the pool selector)."""
+    rdma_rails: int = 0
+    """GPUDirect RDMA: one SR-IOV VF per rail (deploy/cluster/network/multus-sriov.yaml)."""
+    """Extra node labels to require (merged into the pool selector)."""
     labels: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -138,8 +176,8 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
         "containers": [container],
-        "nodeSelector": dict(LAB_POOL),
-        "tolerations": [dict(t) for t in LAB_TOLERATIONS],
+        "nodeSelector": {**job.node_selector, POOL_LABEL: job.pool},
+        "tolerations": pool_tolerations(job.pool),
     }
     if job.resource_claim_template:
         container["resources"] = {"claims": [{"name": "gpus"}]}
@@ -150,18 +188,35 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
         pod_spec["nodeSelector"][LEVELS["host"]] = job.node_name
     if job.runtime_class:
         pod_spec["runtimeClassName"] = job.runtime_class
+    if job.rdma_rails:
+        # Secondary interfaces: the default (Cilium) network stays for control
+        # traffic; NCCL gets one VF per rail through Multus + SR-IOV CNI.
+        pod_annotations[MULTUS_NETWORKS] = ",".join(
+            f"{RDMA_NAD_PREFIX}{i}" for i in range(job.rdma_rails)
+        )
+        limits = container["resources"].setdefault("limits", {})
+        for i in range(job.rdma_rails):
+            limits[f"{RDMA_RESOURCE_PREFIX}{i}"] = "1"
+        # RDMA pins memory for DMA: needs IPC_LOCK (or a raised memlock limit).
+        container["securityContext"] = {"capabilities": {"add": ["IPC_LOCK"]}}
+        container["env"] = [{"name": "NCCL_IB_HCA", "value": "mlx5"}]
 
     if admission is Admission.KUEUE:
-        labels[KUEUE_QUEUE] = LOCAL_QUEUE
+        labels[KUEUE_QUEUE] = POOL_QUEUE[job.pool]
         labels[KUEUE_PRIORITY] = f"miniai-{job.priority}"
         if job.topology:
             k, v = job.topology.annotation()
             pod_annotations[k] = v
     else:
-        # Native: kube-scheduler only knows pod priority.
+        # Not queued by Kueue: kube-scheduler only knows pod priority.
         pod_spec["priorityClassName"] = (
             "miniai-pod-high" if job.priority == "high" else "miniai-pod-low"
         )
+    if admission is Admission.COSCHEDULING:
+        pod_spec["schedulerName"] = SCHEDULER_NAME
+        pod_labels[POD_GROUP_LABEL] = job.name
+    elif admission is Admission.WORKLOAD_API:
+        pod_spec["workloadRef"] = {"name": job.name, "podGroup": WORKLOAD_POD_GROUP}
 
     return {
         "apiVersion": "batch/v1",
@@ -180,6 +235,113 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
             "template": {
                 "metadata": {"labels": pod_labels, "annotations": pod_annotations},
                 "spec": pod_spec,
+            },
+        },
+    }
+
+
+def build_gang_group(job: TrainingJob, admission: Admission) -> dict[str, Any] | None:
+    """The object that tells a scheduler-layer gang how many pods to wait for.
+
+    Kueue needs none (the suspended Job *is* the gang); the two scheduler-layer
+    implementations each need their own group object, created next to the Job.
+    """
+    labels = {L_MANAGED: MANAGER, L_JOB: job.name, L_TENANT: job.tenant}
+    meta = {"name": job.name, "namespace": job.namespace, "labels": labels}
+    if admission is Admission.COSCHEDULING:
+        return {
+            "apiVersion": "scheduling.x-k8s.io/v1alpha1",
+            "kind": "PodGroup",
+            "metadata": meta,
+            "spec": {"minMember": job.replicas},
+        }
+    if admission is Admission.WORKLOAD_API:
+        return {
+            "apiVersion": "scheduling.k8s.io/v1alpha1",
+            "kind": "Workload",
+            "metadata": meta,
+            "spec": {
+                "podGroups": [
+                    {"name": WORKLOAD_POD_GROUP, "policy": {"gang": {"minCount": job.replicas}}}
+                ]
+            },
+        }
+    return None
+
+
+RAY_IMAGE = "rayproject/ray:2.52.0"
+
+
+def build_ray_job(job: TrainingJob) -> dict[str, Any]:
+    """The same gang as a KubeRay RayJob: 1 CPU head + ``replicas`` GPU workers.
+
+    Kueue integrates RayJob natively: the head and the worker group become two
+    PodSets of *one* Workload, admitted, charged and preempted together. When
+    Kueue suspends the RayJob, KubeRay deletes the whole RayCluster.
+    InteractiveMode: no submitter pod (the lab has no real Ray head to submit
+    to); K8sJobMode would add one.
+    """
+    labels = {
+        L_MANAGED: MANAGER,
+        L_JOB: job.name,
+        L_TENANT: job.tenant,
+        L_KIND: "training",
+        **job.labels,
+    }
+
+    def template(container: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "metadata": {"labels": dict(labels)},
+            "spec": {
+                "containers": [container],
+                "nodeSelector": {POOL_LABEL: job.pool},
+                "tolerations": pool_tolerations(job.pool),
+            },
+        }
+
+    head = {
+        "name": "ray-head",
+        "image": RAY_IMAGE,
+        "resources": {"requests": {"cpu": "4", "memory": "16Gi"}},
+    }
+    worker = {
+        "name": "ray-worker",
+        "image": RAY_IMAGE,
+        "resources": {"limits": {GPU: str(job.gpus_per_replica)}},
+    }
+    return {
+        "apiVersion": "ray.io/v1",
+        "kind": "RayJob",
+        "metadata": {
+            "name": job.name,
+            "namespace": job.namespace,
+            "labels": {
+                **labels,
+                KUEUE_QUEUE: POOL_QUEUE[job.pool],
+                KUEUE_PRIORITY: f"miniai-{job.priority}",
+            },
+        },
+        "spec": {
+            "suspend": True,
+            "submissionMode": "InteractiveMode",
+            # The id the user passes to `ray job submit --submission-id`. Set up
+            # front so KubeRay goes Waiting -> Running: in Waiting it ignores
+            # spec.suspend, so Kueue could not preempt it (KubeRay 1.8).
+            "jobId": f"{job.name}-1",
+            # Kueue requires it: a finished job must give its GPUs back.
+            "shutdownAfterJobFinishes": True,
+            "rayClusterSpec": {
+                "headGroupSpec": {"rayStartParams": {}, "template": template(head)},
+                "workerGroupSpecs": [
+                    {
+                        "groupName": "gpu",
+                        "replicas": job.replicas,
+                        "minReplicas": job.replicas,
+                        "maxReplicas": job.replicas,
+                        "rayStartParams": {},
+                        "template": template(worker),
+                    }
+                ],
             },
         },
     }

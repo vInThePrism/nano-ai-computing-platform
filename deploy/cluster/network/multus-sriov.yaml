@@ -1,0 +1,50 @@
+# GPUDirect RDMA: one SR-IOV virtual function per rail (ADR-0017). Not applied
+# in the lab (no NICs); TrainingJob(rdma_rails=N) emits the pod side:
+#   annotations: k8s.v1.cni.cncf.io/networks: rdma-rail-0,...,rdma-rail-N-1
+#   limits:      nvidia.com/rdma_rail_<i>: 1      (one VF of rail i's PF)
+#
+# Why a second network at all: the pod's primary interface (Cilium/kindnet)
+# is a veth through the host kernel, ~25-100 Gb/s with CPU copies. NCCL's
+# all-reduce between nodes needs the 8x400 Gb/s InfiniBand/RoCE rails with
+# the NIC reading GPU memory directly (GPUDirect RDMA): no kernel, no CPU.
+# Multus gives the pod extra interfaces; the SR-IOV device plugin advertises
+# each PF's VFs as an extended resource (so the scheduler counts them like
+# GPUs); the SR-IOV CNI moves the VF into the pod's netns.
+#
+# In production the NVIDIA Network Operator renders these from SriovNetwork /
+# SriovNetworkNodePolicy objects; written out by hand here for rail 0.
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: rdma-rail-0
+  namespace: team-research
+  annotations:
+    k8s.v1.cni.cncf.io/resourceName: nvidia.com/rdma_rail_0
+spec:
+  config: |
+    {
+      "cniVersion": "1.0.0",
+      "name": "rdma-rail-0",
+      "plugins": [
+        {"type": "sriov", "vlan": 100, "spoofchk": "on", "trust": "off",
+         "ipam": {"type": "whereabouts", "range": "192.168.100.0/24"}},
+        {"type": "rdma"}
+      ]
+    }
+---
+# Which PF on each node backs rail 0, and how many VFs to carve out of it.
+apiVersion: sriovnetwork.openshift.io/v1
+kind: SriovNetworkNodePolicy
+metadata:
+  name: rail-0
+  namespace: nvidia-network-operator
+spec:
+  resourceName: rdma_rail_0
+  nodeSelector:
+    nvidia.com/gpu.product: NVIDIA-H800
+  numVfs: 8
+  nicSelector:
+    vendor: "15b3"            # Mellanox / NVIDIA ConnectX-7
+    pfNames: ["ibp24s0"]      # the NIC on the same PCIe switch as GPU 0
+  deviceType: netdevice
+  isRdma: true

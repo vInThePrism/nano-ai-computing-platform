@@ -1,0 +1,32 @@
+# Egress control for an untrusted tenant: Cilium only (not applied in the lab,
+# whose CNI is kindnet / none). Plain NetworkPolicy matches IPs, but "may
+# download from huggingface.co and our S3, nothing else" is a rule about DNS
+# names whose IPs change every minute. Cilium's eBPF datapath snoops the DNS
+# answers (toFQDNs) and opens exactly those IPs, per pod, without iptables.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: partner-egress
+  namespace: team-research
+spec:
+  endpointSelector:
+    matchLabels:
+      miniai.io/trust: external
+  egress:
+  - toEndpoints:              # DNS, with L7 visibility so toFQDNs can learn IPs
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: ANY}]
+      rules:
+        dns: [{matchPattern: "*"}]
+  - toEndpoints:              # its own ranks
+    - matchLabels:
+        miniai.io/trust: external
+  - toFQDNs:
+    - matchName: huggingface.co
+    - matchPattern: "*.hf.co"
+    - matchName: datasets.s3.internal.example
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]

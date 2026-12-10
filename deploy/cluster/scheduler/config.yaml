@@ -1,0 +1,39 @@
+# Second scheduler profile: pods opt in with spec.schedulerName: miniai-scheduler.
+# Running a second scheduler (rather than replacing the default one) keeps
+# system pods on the stock scheduler; the cost is that two schedulers can race
+# for the same node, which the kubelet resolves by rejecting the loser
+# (OutOfnvidia.com/gpu) - acceptable here because GPU pods only use this one.
+apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+leaderElection:
+  leaderElect: false
+clientConnection:
+  kubeconfig: KUBECONFIG_PATH
+profiles:
+- schedulerName: miniai-scheduler
+  plugins:
+    # Coscheduling owns the queue order (keeps a gang's pods adjacent in the
+    # queue) and the Permit gate (all-or-nothing bind).
+    queueSort:
+      enabled:
+      - name: Coscheduling
+      disabled:
+      - name: "*"
+    multiPoint:
+      enabled:
+      - name: Coscheduling
+      - name: GangTopology
+        weight: 10
+  pluginConfig:
+  - name: Coscheduling
+    args:
+      permitWaitingTimeSeconds: 20
+  # Default NodeResourcesFit scores LeastAllocated (spread). Switch it to
+  # MostAllocated for GPUs so it agrees with GangTopology's packing term.
+  - name: NodeResourcesFit
+    args:
+      scoringStrategy:
+        type: MostAllocated
+        resources:
+        - name: nvidia.com/gpu
+          weight: 1

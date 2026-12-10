@@ -1,0 +1,30 @@
+# Scrape jobs the rules and the dashboard expect (merge into prometheus.yml,
+# or express as ServiceMonitors with the Prometheus Operator).
+scrape_configs:
+# GPU metrics: dcgm-exporter DaemonSet (lab: miniai.lab.observability.FakeDcgm
+# renders the same series, served by GET /api/v1/dcgm/metrics).
+- job_name: dcgm
+  kubernetes_sd_configs: [{role: endpoints}]
+  relabel_configs:
+  - {source_labels: [__meta_kubernetes_service_name], regex: dcgm-exporter, action: keep}
+# pod -> labels (tenant, job) for the identity join
+- job_name: ksm
+  kubernetes_sd_configs: [{role: endpoints}]
+  relabel_configs:
+  - {source_labels: [__meta_kubernetes_service_name], regex: kube-state-metrics, action: keep}
+  # kube-state-metrics must be started with
+  #   --metric-labels-allowlist=pods=[miniai.io/tenant,miniai.io/job]
+# Kueue: queue depth, admission wait, quota usage, evictions
+- job_name: kueue
+  scheme: https
+  tls_config: {insecure_skip_verify: true}
+  authorization: {credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token}
+  kubernetes_sd_configs: [{role: endpoints, namespaces: {names: [kueue-system]}}]
+  relabel_configs:
+  - {source_labels: [__meta_kubernetes_service_name], regex: kueue-controller-manager-metrics-service, action: keep}
+# The platform API (prometheus-fastapi-instrumentator)
+- job_name: miniai-backend
+  kubernetes_sd_configs: [{role: endpoints, namespaces: {names: [miniai]}}]
+  relabel_configs:
+  - {source_labels: [__meta_kubernetes_service_name], regex: backend, action: keep}
+rule_files: [rules.yaml]

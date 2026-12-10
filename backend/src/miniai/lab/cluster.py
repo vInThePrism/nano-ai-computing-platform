@@ -8,13 +8,14 @@ asserts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from kubernetes import client
+from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 
 from miniai.k8s.manager import load_kube_config
@@ -26,14 +27,22 @@ from miniai.k8s.workloads import (
     LEVELS,
     Admission,
     TrainingJob,
+    build_gang_group,
+    build_ray_job,
     build_training_job,
 )
 
 KUEUE = ("kueue.x-k8s.io", "v1beta2")
 DRA = ("resource.k8s.io", "v1")
+POD_GROUPS = ("scheduling.x-k8s.io", "v1alpha1", "podgroups")
+"""scheduler-plugins Coscheduling (installed by deploy/cluster/scheduler-local.sh)."""
+RAY = ("ray.io", "v1", "rayjobs")
+GANG_WORKLOADS = ("scheduling.k8s.io", "v1alpha1", "workloads")
+"""Kubernetes 1.35 alpha Workload API (GenericWorkload feature gate)."""
 TEMP = "miniai.io/lab-temp=true"
 TENANTS = ("research", "quant")
 SELECTOR = f"{L_MANAGED}={MANAGER},{L_KIND}=training"
+SELECTOR_GROUP = f"{L_MANAGED}={MANAGER},{L_JOB}"
 
 
 class ScenarioFailed(AssertionError):
@@ -65,22 +74,31 @@ class JobView:
     suspended: bool
     running: int = 0
     pending: int = 0
+    held: int = 0
+    """GPUs held by running pods (summed per pod: a Ray head holds none)."""
+    kind: str = "Job"
+    reserved: int = 0
+    """Pending pods a scheduler already picked a node for (waiting in Permit)."""
     nodes: list[str] = field(default_factory=list)
     racks: list[str] = field(default_factory=list)
     admitted: bool = False
     cluster_queue: str | None = None
+    cluster: str | None = None
+    """MultiKueue: the worker datacenter the job was dispatched to."""
     priority: str | None = None
     preempted: str | None = None
     """Reason of the latest Kueue preemption (InClusterQueue / InCohortReclamation...)."""
     evictions: int = 0
     finished: bool = False
     succeeded: int = 0
+    charged: dict[str, str] = field(default_factory=dict)
+    """Quota Kueue charged at admission, per resource (podSetAssignments resourceUsage)."""
     queue_message: str | None = None
     """Why it is not running: Kueue's reason (queued) or kube-scheduler's (pending)."""
 
     @property
     def gpus_held(self) -> int:
-        return self.running * self.gpus_per_replica
+        return self.held
 
     @property
     def fully_running(self) -> bool:
@@ -95,6 +113,8 @@ class JobView:
     def state(self) -> str:
         if self.finished or (self.replicas and self.succeeded >= self.replicas):
             return "Finished"
+        if self.cluster and not self.running:
+            return "Dispatched"
         if self.fully_running:
             return "Running"
         if self.partial:
@@ -128,7 +148,9 @@ class Snapshot:
         why: list[str] = []
         for j in sorted(self.jobs.values(), key=lambda j: j.name):
             note = ""
-            if j.preempted:
+            if j.cluster:
+                note = f"-> {j.cluster}"
+            elif j.preempted:
                 note = f"preempted ({j.preempted})"
             elif j.state in ("Queued", "Pending") and j.queue_message:
                 note = "see below"
@@ -140,7 +162,8 @@ class Snapshot:
                     j.priority or "-",
                     f"{j.replicas}x{j.gpus_per_replica or 'DRA'}",
                     j.state,
-                    f"{j.running}/{j.replicas}",
+                    f"{j.running}/{j.replicas}"
+                    + (f" ({j.reserved} reserved)" if j.reserved else ""),
                     ",".join(sorted(set(j.racks))) or "-",
                     note,
                 )
@@ -178,13 +201,29 @@ class Lab:
             self.batch.delete_collection_namespaced_job(
                 f"team-{t}", label_selector=SELECTOR, propagation_policy="Background"
             )
+            with contextlib.suppress(ApiException):  # KubeRay not installed
+                self.custom.delete_collection_namespaced_custom_object(
+                    RAY[0], RAY[1], f"team-{t}", RAY[2], label_selector=SELECTOR
+                )
         self.wait_for(
-            lambda: not self._pods() and not self._jobs(), "lab is empty", timeout=timeout
+            lambda: not self._pods() and not self._jobs() and not self._rayjobs(),
+            "lab is empty",
+            timeout=timeout,
         )
+        # cloud burst nodes bought by the elastic scenario (miniai.lab.autoscaler)
+        self.core.delete_collection_node(label_selector="miniai.io/pool=elastic")
         for t in TENANTS:
             self.custom.delete_collection_namespaced_custom_object(
                 *DRA, f"team-{t}", "resourceclaimtemplates", label_selector=TEMP
             )
+            for group, version, plural in (POD_GROUPS, GANG_WORKLOADS):
+                try:
+                    self.custom.delete_collection_namespaced_custom_object(
+                        group, version, f"team-{t}", plural, label_selector=SELECTOR_GROUP
+                    )
+                except ApiException as e:  # API not installed on this cluster
+                    if e.status != 404:
+                        raise
 
     # ------------------------------------------------------------------ DRA
     def claim_template(self, tenant: str, name: str, requests: list[dict[str, Any]]) -> None:
@@ -241,8 +280,78 @@ class Lab:
         return out
 
     def submit(self, job: TrainingJob, admission: Admission = Admission.KUEUE) -> None:
+        if job.runtime_class:
+            job = self.with_runtime_scheduling(job)
+        if group := build_gang_group(job, admission):
+            # Group first: a pod that arrives before its group is scheduled alone.
+            api = GANG_WORKLOADS if admission is Admission.WORKLOAD_API else POD_GROUPS
+            self.custom.create_namespaced_custom_object(
+                api[0], api[1], job.namespace, api[2], group
+            )
+        # Raw JSON through the generic path (/apis/batch/v1/...): the typed client
+        # model rejects fields newer than the client (pod.spec.workloadRef, 1.35).
         body = build_training_job(job, admission)
-        self.batch.create_namespaced_job(job.namespace, body)  # type: ignore[arg-type]
+        self.custom.create_namespaced_custom_object("batch", "v1", job.namespace, "jobs", body)
+
+    def with_runtime_scheduling(self, job: TrainingJob) -> TrainingJob:
+        """Copy the RuntimeClass's nodeSelector into the job's pod template.
+
+        The RuntimeClass admission plugin merges it into each *pod* at creation,
+        but Kueue's topology-aware admission picks the hosts earlier, from the
+        Job's pod template, so it would pick nodes without Kata and the pods
+        would never schedule (found by the kata scenario).
+        """
+        assert job.runtime_class
+        rc = client.NodeV1Api(self.core.api_client).read_runtime_class(job.runtime_class)
+        sel = dict((rc.scheduling and rc.scheduling.node_selector) or {})
+        return replace(job, node_selector={**sel, **job.node_selector})
+
+    def submit_ray(self, job: TrainingJob) -> None:
+        """The same gang as a KubeRay RayJob, always through Kueue."""
+        r = RAY
+        self.custom.create_namespaced_custom_object(
+            r[0], r[1], job.namespace, r[2], build_ray_job(job)
+        )
+
+    def datacenters(self) -> dict[str, Lab]:
+        """MultiKueue worker clusters (deploy/cluster/multikueue/up.sh), by name.
+
+        Found in the kubeconfig as <runtime>-miniai-<dc> next to the current
+        context <runtime>-miniai.
+        """
+        contexts, active = config.list_kube_config_contexts()  # type: ignore[no-untyped-call]
+        prefix = active["name"] + "-"
+        out = {}
+        for c in contexts:
+            if c["name"].startswith(prefix):
+                dc = c["name"][len(prefix) :]
+                api = config.new_client_from_config(context=c["name"])  # type: ignore[no-untyped-call]
+                out[dc] = Lab(api)
+        return dict(sorted(out.items()))
+
+    def is_empty(self) -> bool:
+        return not self._jobs()
+
+    def has_kuberay(self) -> bool:
+        try:
+            self.custom.list_cluster_custom_object(*RAY, limit=1)
+            return True
+        except ApiException:
+            return False
+
+    def gang_apis(self) -> dict[Admission, bool]:
+        """Which scheduler-layer gang implementations this cluster offers."""
+        out = {}
+        for adm, (group, version, plural) in (
+            (Admission.COSCHEDULING, POD_GROUPS),
+            (Admission.WORKLOAD_API, GANG_WORKLOADS),
+        ):
+            try:
+                self.custom.list_cluster_custom_object(group, version, plural, limit=1)
+                out[adm] = True
+            except ApiException:
+                out[adm] = False
+        return out
 
     def complete(self, name: str, tenant: str) -> None:
         """Simulate the training finishing: KWOK marks every rank Succeeded."""
@@ -282,6 +391,23 @@ class Lab:
             out += self._items(self.batch.list_namespaced_job, f"team-{t}", label_selector=SELECTOR)
         return out
 
+    def _rayjobs(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for t in TENANTS:
+            try:
+                out += self._items(
+                    self.custom.list_namespaced_custom_object,
+                    RAY[0],
+                    RAY[1],
+                    f"team-{t}",
+                    RAY[2],
+                    label_selector=SELECTOR,
+                )
+            except ApiException as e:  # KubeRay not installed
+                if e.status != 404:
+                    raise
+        return out
+
     def _pods(self, extra: str = "", tenant: str | None = None) -> list[dict[str, Any]]:
         sel = SELECTOR + ("," + extra if extra else "")
         out = []
@@ -302,7 +428,9 @@ class Lab:
         return by_job
 
     def snapshot(self) -> Snapshot:
-        nodes = self._items(self.core.list_node, label_selector="miniai.io/pool=lab")
+        nodes = self._items(
+            self.core.list_node, label_selector="miniai.io/pool in (lab,elastic,global)"
+        )
         rack: dict[str, str] = {}
         cap: dict[str, int] = {}
         for nd in nodes:
@@ -332,6 +460,22 @@ class Lab:
             if w := wls.get(f"{tenant}/{v.name}"):
                 _apply_workload(v, w)
             jobs[v.name] = v
+        for rj in self._rayjobs():
+            md, spec = rj["metadata"], rj["spec"]
+            tenant = md["labels"][L_TENANT]
+            groups = spec["rayClusterSpec"]["workerGroupSpecs"]
+            v = JobView(
+                name=md["name"],
+                tenant=tenant,
+                replicas=1 + sum(int(g.get("replicas", 0)) for g in groups),
+                gpus_per_replica=gpu_request(groups[0]["template"]) if groups else 0,
+                suspended=bool(spec.get("suspend")),
+                priority=md["labels"].get("kueue.x-k8s.io/priority-class"),
+                kind="RayJob",
+            )
+            if w := wls.get(f"{tenant}/{v.name}"):
+                _apply_workload(v, w)
+            jobs[v.name] = v
         for p in self._pods():
             pv = jobs.get(p["metadata"]["labels"].get(L_JOB, ""))
             if pv is None or p["metadata"].get("deletionTimestamp"):
@@ -344,12 +488,16 @@ class Lab:
             if phase == "Failed":
                 continue
             if node and phase == "Running":
+                gpus = gpu_request(p)
                 pv.running += 1
+                pv.held += gpus
                 pv.nodes.append(node)
                 pv.racks.append(rack.get(node, "?"))
-                used[node] = used.get(node, 0) + pv.gpus_per_replica
+                used[node] = used.get(node, 0) + gpus
             else:
                 pv.pending += 1
+                if p.get("status", {}).get("nominatedNodeName"):
+                    pv.reserved += 1
                 for c in p.get("status", {}).get("conditions") or []:
                     if c["type"] == "PodScheduled" and c.get("message") and not pv.queue_message:
                         pv.queue_message = c["message"]
@@ -408,12 +556,25 @@ def _apply_workload(v: JobView, w: dict[str, Any]) -> None:
 
     v.admitted = true("Admitted")
     v.cluster_queue = (st.get("admission") or {}).get("clusterQueue")
+    v.cluster = st.get("clusterName")
+    for psa in (st.get("admission") or {}).get("podSetAssignments") or []:
+        for r, q in (psa.get("resourceUsage") or {}).items():
+            v.charged[r] = q if r not in v.charged else f"{v.charged[r]}+{q}"
     if true("Preempted"):
         v.preempted = conds["Preempted"].get("reason")
     for ev in (st.get("schedulingStats") or {}).get("evictions") or []:
         v.evictions += int(ev.get("count", 0))
     if not v.admitted and (qr := conds.get("QuotaReserved")):
         v.queue_message = qr.get("message")
+        # Quota is reserved but an admission check (e.g. ProvisioningRequest:
+        # "are the nodes there yet?") still says no.
+        if qr.get("status") == "True":
+            for ac in st.get("admissionChecks") or []:
+                if ac.get("state") != "Ready":
+                    v.queue_message = (
+                        f"quota reserved, admission check {ac['name']} is {ac.get('state')}: "
+                        f"{ac.get('message', '')}"
+                    )
 
 
 def tenants_of(jobs: Iterable[JobView]) -> set[str]:

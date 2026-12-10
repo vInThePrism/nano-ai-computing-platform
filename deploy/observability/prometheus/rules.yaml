@@ -1,0 +1,67 @@
+# GPU <-> job identity join and the alerts built on it.
+#
+# dcgm-exporter knows GPU -> (namespace, pod) (from kubelet's pod-resources
+# API); kube-state-metrics knows pod -> labels (tenant, job). Joining the two
+# on (namespace, pod) is what turns "GPU-xyz is at 0%" into "quant/llm-sweep
+# holds 16 idle GPUs". `job` is taken by Prometheus itself (scrape job), so the
+# platform job is exported as `miniai_job`.
+groups:
+- name: miniai-gpu-identity
+  interval: 30s
+  rules:
+  - record: miniai:pod_labels:info
+    expr: |
+      label_replace(
+        label_replace(kube_pod_labels{label_miniai_io_job!=""},
+          "tenant", "$1", "label_miniai_io_tenant", "(.*)"),
+        "miniai_job", "$1", "label_miniai_io_job", "(.*)")
+  - record: miniai:gpu_util:by_gpu
+    expr: |
+      max by (namespace, pod, Hostname, UUID) (DCGM_FI_DEV_GPU_UTIL{pod!=""})
+        * on (namespace, pod) group_left (tenant, miniai_job)
+      max by (namespace, pod, tenant, miniai_job) (miniai:pod_labels:info)
+  - record: miniai:job_gpu_util:avg
+    expr: avg by (tenant, miniai_job) (miniai:gpu_util:by_gpu)
+  - record: miniai:job_gpus:count
+    expr: count by (tenant, miniai_job) (miniai:gpu_util:by_gpu)
+  - record: miniai:tenant_gpus:count
+    expr: sum by (tenant) (miniai:job_gpus:count)
+
+- name: miniai-gpu-alerts
+  rules:
+  # The failure mode the whole scheduling lab is about: a gang that holds GPUs
+  # but cannot make progress (partial gang waiting for a missing rank, NCCL
+  # rendezvous hang, a rank stuck on a bad node). Quota says "busy", DCGM says 0%.
+  - alert: GpuAllocatedButIdle
+    expr: miniai:job_gpu_util:avg < 5 and on (tenant, miniai_job) miniai:job_gpus:count > 0
+    for: 15m
+    labels: {severity: warning}
+    annotations:
+      summary: "{{ $labels.tenant }}/{{ $labels.miniai_job }} holds GPUs at {{ $value | humanize }}% utilisation"
+      description: >-
+        Likely a partial gang or a hung collective. Check `miniai why {{ $labels.miniai_job }}`
+        and the job trace; the GPUs are charged to the tenant's quota while idle.
+  # Fatal XIDs (DCGM_FI_DEV_XID_ERRORS is the last XID seen on the GPU).
+  - alert: GpuXidFatal
+    expr: |
+      DCGM_FI_DEV_XID_ERRORS == 48 or DCGM_FI_DEV_XID_ERRORS == 79
+        or DCGM_FI_DEV_XID_ERRORS == 94 or DCGM_FI_DEV_XID_ERRORS == 95
+        or DCGM_FI_DEV_XID_ERRORS == 119 or DCGM_FI_DEV_XID_ERRORS == 120
+    labels: {severity: critical}
+    annotations:
+      summary: "XID {{ $value }} on {{ $labels.UUID }} ({{ $labels.Hostname }}), pod {{ $labels.namespace }}/{{ $labels.pod }}"
+      description: The GPU health controller taints the node NoExecute; the job restarts elsewhere.
+
+- name: miniai-queue-alerts
+  rules:
+  - record: miniai:kueue_admission_wait_seconds:p90
+    expr: |
+      histogram_quantile(0.9,
+        sum by (le, cluster_queue) (rate(kueue_admission_wait_time_seconds_bucket[30m])))
+  - alert: KueueAdmissionSlow
+    expr: miniai:kueue_admission_wait_seconds:p90 > 1800
+    for: 30m
+    labels: {severity: warning}
+    annotations:
+      summary: "p90 admission wait in {{ $labels.cluster_queue }} is {{ $value | humanizeDuration }}"
+      description: Quota is too small for the demand, or gangs are blocked on topology (TAS) or provisioning.

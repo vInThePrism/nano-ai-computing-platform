@@ -1,0 +1,82 @@
+# Tenant network isolation with plain Kubernetes NetworkPolicy (ADR-0017).
+# Enforced by any CNI that implements it: kindnet (kind >= 0.24, CI test in
+# verify.sh), Calico, Cilium. Ingress only: what one tenant must never do is
+# reach another tenant's pods. Egress control (data exfiltration to the
+# internet) needs DNS-aware rules, see cilium-egress.yaml.
+# ---------------------------------------------------------------- team-research
+# 1) Deny all ingress: a pod is reachable only if a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: team-research
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# 2) Ranks of the same tenant talk to each other (NCCL bootstrap, rendezvous,
+#    TCP fallback). GPUDirect RDMA on the SR-IOV rails bypasses the CNI and
+#    this policy entirely: isolation there is the fabric's job (PKeys/VLAN).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-tenant
+  namespace: team-research
+spec:
+  podSelector: {}
+  ingress:
+  - from:
+    - podSelector: {}
+---
+# 3) Prometheus may scrape training metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring
+  namespace: team-research
+spec:
+  podSelector: {}
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+---
+# ---------------------------------------------------------------- team-quant
+# 1) Deny all ingress: a pod is reachable only if a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: team-quant
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# 2) Ranks of the same tenant talk to each other (NCCL bootstrap, rendezvous,
+#    TCP fallback). GPUDirect RDMA on the SR-IOV rails bypasses the CNI and
+#    this policy entirely: isolation there is the fabric's job (PKeys/VLAN).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-tenant
+  namespace: team-quant
+spec:
+  podSelector: {}
+  ingress:
+  - from:
+    - podSelector: {}
+---
+# 3) Prometheus may scrape training metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring
+  namespace: team-quant
+spec:
+  podSelector: {}
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring

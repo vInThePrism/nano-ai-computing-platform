@@ -1,0 +1,56 @@
+# promtool test rules deploy/observability/prometheus/rules.test.yaml
+# Synthetic series: two jobs, one hung (0%), one busy; one GPU with XID 79.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  # quant/llm-sweep: 2 pods x 1 GPU, both at 0% (a hung gang)
+  - series: 'DCGM_FI_DEV_GPU_UTIL{job="dcgm",namespace="team-quant",pod="llm-sweep-0",Hostname="n1",UUID="GPU-a"}'
+    values: '0x30'
+  - series: 'DCGM_FI_DEV_GPU_UTIL{job="dcgm",namespace="team-quant",pod="llm-sweep-1",Hostname="n2",UUID="GPU-b"}'
+    values: '0x30'
+  # research/pretrain: busy
+  - series: 'DCGM_FI_DEV_GPU_UTIL{job="dcgm",namespace="team-research",pod="pretrain-0",Hostname="n3",UUID="GPU-c"}'
+    values: '95x30'
+  - series: 'DCGM_FI_DEV_GPU_UTIL{job="dcgm",namespace="",pod="",Hostname="n4",UUID="GPU-d"}'
+    values: '0x30'
+  - series: 'kube_pod_labels{job="ksm",namespace="team-quant",pod="llm-sweep-0",label_miniai_io_tenant="quant",label_miniai_io_job="llm-sweep"}'
+    values: '1x30'
+  - series: 'kube_pod_labels{job="ksm",namespace="team-quant",pod="llm-sweep-1",label_miniai_io_tenant="quant",label_miniai_io_job="llm-sweep"}'
+    values: '1x30'
+  - series: 'kube_pod_labels{job="ksm",namespace="team-research",pod="pretrain-0",label_miniai_io_tenant="research",label_miniai_io_job="pretrain"}'
+    values: '1x30'
+  - series: 'DCGM_FI_DEV_XID_ERRORS{job="dcgm",namespace="team-research",pod="pretrain-0",Hostname="n3",UUID="GPU-c"}'
+    values: '0x5 79x25'
+  promql_expr_test:
+  - expr: miniai:job_gpus:count
+    eval_time: 5m
+    exp_samples:
+    - {labels: 'miniai:job_gpus:count{tenant="quant",miniai_job="llm-sweep"}', value: 2}
+    - {labels: 'miniai:job_gpus:count{tenant="research",miniai_job="pretrain"}', value: 1}
+  - expr: miniai:job_gpu_util:avg
+    eval_time: 5m
+    exp_samples:
+    - {labels: 'miniai:job_gpu_util:avg{tenant="quant",miniai_job="llm-sweep"}', value: 0}
+    - {labels: 'miniai:job_gpu_util:avg{tenant="research",miniai_job="pretrain"}', value: 95}
+  alert_rule_test:
+  - alertname: GpuAllocatedButIdle
+    eval_time: 10m     # not yet: needs 15 minutes
+    exp_alerts: []
+  - alertname: GpuAllocatedButIdle
+    eval_time: 20m
+    exp_alerts:
+    - exp_labels: {severity: warning, tenant: quant, miniai_job: llm-sweep}
+      exp_annotations:
+        summary: "quant/llm-sweep holds GPUs at 0% utilisation"
+        description: >-
+          Likely a partial gang or a hung collective. Check `miniai why llm-sweep`
+          and the job trace; the GPUs are charged to the tenant's quota while idle.
+  - alertname: GpuXidFatal
+    eval_time: 10m
+    exp_alerts:
+    - exp_labels: {severity: critical, job: dcgm, namespace: team-research, pod: pretrain-0, Hostname: n3, UUID: GPU-c}
+      exp_annotations:
+        summary: "XID 79 on GPU-c (n3), pod team-research/pretrain-0"
+        description: The GPU health controller taints the node NoExecute; the job restarts elsewhere.
