@@ -139,6 +139,9 @@ class TrainingJob:
     """GPUDirect RDMA: one SR-IOV VF per rail (deploy/cluster/network/multus-sriov.yaml)."""
     """Extra node labels to require (merged into the pool selector)."""
     labels: dict[str, str] = field(default_factory=dict)
+    scheduler_name: str | None = None
+    """Pick a scheduler profile for a non-gang job, e.g. "miniai-scheduler" to get
+    MostAllocated bin-packing instead of the default LeastAllocated spread."""
 
     @property
     def namespace(self) -> str:
@@ -212,6 +215,8 @@ def build_training_job(job: TrainingJob, admission: Admission) -> dict[str, Any]
         pod_spec["priorityClassName"] = (
             "miniai-pod-high" if job.priority == "high" else "miniai-pod-low"
         )
+    if job.scheduler_name:
+        pod_spec["schedulerName"] = job.scheduler_name
     if admission is Admission.COSCHEDULING:
         pod_spec["schedulerName"] = SCHEDULER_NAME
         pod_labels[POD_GROUP_LABEL] = job.name

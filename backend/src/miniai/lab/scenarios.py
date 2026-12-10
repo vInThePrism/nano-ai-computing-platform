@@ -17,7 +17,7 @@ from typing import Any, Protocol
 from kubernetes.utils import parse_quantity
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from miniai.core import LowestIndex, TopologyAware
+from miniai.core import BestFit, LowestIndex, Node, Scheduler, TopologyAware, WorstFit
 from miniai.k8s.workloads import Admission, Topology, TrainingJob
 
 from .autoscaler import FakeCloud
@@ -896,6 +896,204 @@ def why_queued(lab: Lab, n: Narrator) -> None:
         "每个 Pod span 带着 node 和 GPU UUID，和 DCGM 指标的标签是同一套身份模型："
         "在 trace 里看到哪个 rank 慢，直接跳到那几张卡的利用率和温度曲线。"
         "span 是从 Kueue 条件和 Pod 时间戳反推的，不用改 Kueue 或调度器的代码。"
+    )
+
+
+# ============================================ docs/story.md: a day of incidents
+# research plays the training team, quant the inference team (both 16 GPUs
+# guaranteed in cohort "lab"): the user's 10 x 8 = 80 GPUs scaled to 4 x 8 = 32.
+TRAIN, INFER = R, Q
+SPREAD, PACK = "miniai-spread", "miniai-scheduler"  # deploy/cluster/scheduler/config.yaml
+
+
+def _running(name: str) -> Callable[[Snapshot], bool]:
+    return lambda s: s[name].fully_running
+
+
+@scenario(
+    "tide",
+    1,
+    "09:00 潮汐：推理早高峰要回 16 卡，训练整作业让路，晚上再借回去",
+    "白天推理、晚上训练，同一批卡怎么来回借？原生 PriorityClass 为什么不行？",
+)
+def tide(lab: Lab, n: Narrator) -> None:
+    n.step(
+        "角色：research 队列 = 训练团队，quant 队列 = 推理团队，各保底 16 卡，同在 cohort 'lab'。"
+        "按比例缩小：10 台 80 卡 → 4 台 32 卡，推理早高峰要 16 卡。"
+    )
+    n.step(
+        "惨剧 A（原生 K8s，没有队列借还）：夜里训练 4x8 占满全集群；9:00 推理扩出 16 个单卡 Pod。"
+    )
+    lab.submit(TrainingJob("pretrain", TRAIN, replicas=4, priority="low"), Admission.NATIVE)
+    lab.wait_snapshot(lambda s: s["pretrain"].fully_running, "training fills the cluster")
+    lab.submit(
+        TrainingJob("infer", INFER, replicas=16, gpus_per_replica=1, priority="low"),
+        Admission.NATIVE,
+    )
+    s = lab.wait_snapshot(lambda s: s["infer"].pending == 16, "inference pods created")
+    time.sleep(3)  # give kube-scheduler time to try (and fail)
+    s = lab.snapshot()
+    n.show(s)
+    check(s["infer"].running == 0, "without queues the busy training keeps every GPU")
+    n.point(
+        "推理 16 个 Pod 全部 Pending：原生 K8s 只有'先到先得'，训练不结束就不还卡，线上开始报错。"
+    )
+
+    n.step(
+        "惨剧 B：给推理加上原生 PriorityClass（miniai-pod-high），让 kube-scheduler 按 Pod 抢占。"
+    )
+    lab.delete("infer", INFER)
+    lab.submit(
+        TrainingJob("infer-hp", INFER, replicas=16, gpus_per_replica=1, priority="high"),
+        Admission.NATIVE,
+    )
+    s = lab.wait_snapshot(
+        lambda s: s["infer-hp"].fully_running and s["pretrain"].running < 4,
+        "inference preempts single training pods",
+    )
+    n.show(s)
+    pre = s["pretrain"]
+    idle = sum(s.node_free.values())
+    check(not pre.fully_running, "pod-level preemption breaks the training gang")
+    check(s.wasted_gpus + idle > 0, "and GPUs end up doing nothing")
+    killed = pre.replicas - pre.running
+    if pre.partial:
+        tail = f"剩下 {pre.running} 个 rank 占着 {s.wasted_gpus} 张卡等永远回不来的同伴"
+    else:
+        tail = "4 个 rank 全军覆没（推理 Pod 落在 4 台机器上，每台各抢一次）"
+    n.point(
+        f"推理是上来了，但 kube-scheduler 按 Pod 挑牺牲者，看不见'作业'：杀了 {killed} 个 rank，{tail}；"
+        f"推理只要 16 卡，现在却有 {idle} 张卡闲着。训练整段白跑，卡白烧。"
+    )
+
+    lab.reset()
+    n.step(
+        "救场（Kueue）：夜里训练团队提交两个 2x8 低优先级作业。pretrain-a 用自己保底的 16 卡，"
+        "pretrain-b 借推理团队闲着的 16 卡。"
+    )
+    for name in ("pretrain-a", "pretrain-b"):
+        lab.submit(TrainingJob(name, TRAIN, replicas=2, priority="low"))
+        lab.wait_snapshot(_running(name), f"{name} admitted")
+    s = lab.snapshot()
+    n.show(s)
+    check(s.tenant_gpus(TRAIN) == 32, "training borrows the idle inference quota")
+    n.point("账本：训练用 32 卡 = 自己 16 + 借推理 16。静态 ResourceQuota 只有天花板，借不出去。")
+
+    n.step(
+        "09:00 推理团队要回保底：16 个单卡推理 Pod 作为一个 Workload 提交（WorkloadPriorityClass high）。"
+    )
+    lab.submit(TrainingJob("infer", INFER, replicas=16, gpus_per_replica=1, priority="high"))
+    s = lab.wait_snapshot(
+        lambda s: s["infer"].fully_running and s.tenant_gpus(TRAIN) == 16, "inference reclaims"
+    )
+    n.show(s)
+    victims = [j for j in s.jobs.values() if j.tenant == TRAIN and j.preempted]
+    check(len(victims) == 1, f"exactly one borrowed training job is reclaimed, got {victims}")
+    victim = victims[0]
+    check(victim.running == 0, "the reclaimed job is suspended as a whole")
+    check(s.wasted_gpus == 0, "no half-alive gang after reclaim")
+    n.point(
+        f"Kueue 只收回借出去的那一个作业：{victim.name} 两个 rank 一起挂起（suspend: true，"
+        f"原因 {victim.preempted}），回到队列；保底内的训练不受影响，没有半死不活的作业。"
+        "真实训练在收到 SIGTERM 时存 checkpoint。"
+    )
+
+    n.step("晚上推理缩容，16 卡还回池子。")
+    lab.complete("infer", INFER)
+    s = lab.wait_snapshot(
+        lambda s: s[victim.name].fully_running and s.tenant_gpus(TRAIN) == 32,
+        "training borrows again",
+    )
+    n.show(s)
+    n.point(f"{victim.name} 自动重新准入，从 checkpoint 续训。白天还、晚上借，这就是潮汐。")
+
+
+@scenario(
+    "fragmentation",
+    1,
+    "12:00 碎片：打散（LeastAllocated）让每台机器都缺卡，装箱（MostAllocated）留出整机",
+    "集群明明空着 24 张卡，为什么一个 8 卡单机训练调度不上？",
+)
+def fragmentation(lab: Lab, n: Narrator) -> None:
+    def round_(scheduler: str) -> Snapshot:
+        lab.submit(
+            TrainingJob(
+                "infer-noon", INFER, replicas=8, gpus_per_replica=1, scheduler_name=scheduler
+            ),
+            Admission.NATIVE,
+        )
+        lab.wait_snapshot(lambda s: s["infer-noon"].fully_running, "8 inference pods running")
+        lab.submit(
+            TrainingJob("finetune", TRAIN, replicas=1, scheduler_name=scheduler), Admission.NATIVE
+        )
+        time.sleep(3)
+        return lab.snapshot()
+
+    n.step("中午推理只用 8 张卡（8 个单卡 Pod），然后来一个 1x8 单机微调。32 卡里空着 24 卡。")
+    n.step(
+        "惨剧：LeastAllocated（K8s 默认打分，雨露均沾）。演示用调度器 profile miniai-spread 把它作用在 GPU 上，"
+        "默认 profile 只按 CPU/内存打分，GPU 的落点近乎随机。"
+    )
+    s = round_(SPREAD)
+    n.show(s)
+    check(max(s.node_free.values()) < 8, "spread leaves no whole node")
+    check(sum(s.node_free.values()) >= 16, "while plenty of GPUs are free")
+    check(s["finetune"].running == 0, "the 8-GPU job cannot be placed")
+    n.point(
+        f"每台机器都被用掉一点，最大空闲只有 {max(s.node_free.values())} 卡；"
+        f"空着 {sum(s.node_free.values())} 张卡，8 卡单机训练却 Pending。"
+    )
+
+    lab.reset()
+    n.step(
+        "救场：同样的负载交给 miniai-scheduler（NodeResourcesFit=MostAllocated + 自写 GangTopology 打分插件）。"
+    )
+    s = round_(PACK)
+    n.show(s)
+    check(s["finetune"].fully_running, "packing keeps whole nodes for the 8-GPU job")
+    used = [node for node, free in s.node_free.items() if free < 8]
+    n.point(
+        f"8 个推理 Pod 被塞进同一台机器，其余整机留给训练：微调直接跑起来（现在用掉的机器 {len(used)} 台）。"
+        "代价：单机故障时推理一起受影响，所以线上推理还要配 PodDisruptionBudget/多副本跨机。"
+    )
+
+
+@scenario(
+    "fragmentation-sim",
+    1,
+    "12:00 碎片（离线，原尺寸）：10 台 8 卡机，10 个单卡推理之后放一个 8 卡训练",
+    "Best-fit 和 Worst-fit 在你的平台调度器里差多少？",
+    cluster=False,
+)
+def fragmentation_sim(_: None, n: Narrator) -> None:
+    n.step(
+        "用平台自己的调度器（miniai.core.Scheduler）回放原尺寸：10 台 x 8 卡 = 80 卡。"
+        "推理用 10 张单卡（不是 8 张：只撒 8 台的话还剩 2 台整机，训练照样放得下）。"
+    )
+    rows = []
+    result: dict[str, tuple[int, str]] = {}
+    for placement in (WorstFit(), BestFit()):
+        sched = Scheduler(
+            [Node(f"n{i:02d}", 8) for i in range(10)], placement=placement, clock=lambda: 0.0
+        )
+        for i in range(10):
+            sched.submit(f"infer-{i}", f"infer-{i}", 1)
+        free = [8 - len(u.allocations) for u in sched.usage()]
+        whole = sum(f == 8 for f in free)
+        sched.submit("train", "train", 8)
+        status = str(sched.get("train").status)
+        rows.append(
+            f"{placement.name:<10} free per node {free}  "
+            f"idle {sum(free)}  whole nodes {whole}  8-GPU train: {status}"
+        )
+        result[placement.name] = (whole, status)
+    n.show("\n".join(rows))
+    check(result["worst-fit"][1] == "QUEUED", "spread starves the 8-GPU job")
+    check(result["best-fit"][1] == "RUNNING", "packing places it at once")
+    n.point(
+        "worst-fit（≈ LeastAllocated）把 10 个推理撒在 10 台机器上，每台'用 1 剩 7'："
+        "空 70 卡，8 卡训练排队；"
+        f"best-fit（≈ MostAllocated）塞满一台再用下一台（8+2），留出 {result['best-fit'][0]} 台整机，训练立刻放下。"
     )
 
 
