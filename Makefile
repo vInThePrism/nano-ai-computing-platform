@@ -1,5 +1,5 @@
 # 统一入口：本地和 CI 跑完全相同的命令
-.PHONY: help lint fmt test typecheck check gen-api sdk dev-backend dev-frontend cluster-up cluster-up-lite cluster-down lab-up demo e2e images deploy-kind up
+.PHONY: help lint fmt test typecheck check gen-api sdk dev-backend dev-frontend cluster-up cluster-up-lite cluster-down lab-up demo story e2e images deploy-kind up
 
 help:  ## 列出可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -44,6 +44,9 @@ lab-up:  ## 在当前集群加上调度实验室（4x8 H800、2 机柜、2 租�
 
 demo:  ## 面试演示：逐个场景讲解并现场验证（DEMO=gang 只跑一个；PAUSE=1 每步停顿）
 	cd backend && uv run python -m miniai.lab $(if $(DEMO),run $(DEMO),all) $(if $(PAUSE),--pause,)
+
+story:  ## 面试主线：一家 AI 公司的一天，5 场事故 x 中间件救场（ACT=0900 单场；PAUSE=1；DEEP=1 加追问场景；OFFLINE=1 无集群）
+	cd backend && uv run python -m miniai.lab story $(foreach a,$(ACT),--act $(a)) $(if $(PAUSE),--pause,) $(if $(DEEP),--deep,) $(if $(OFFLINE),--offline,)
 
 cluster-down:  ## 删除本地集群
 	deploy/cluster/down.sh
