@@ -24,26 +24,73 @@
 按时间线从 09:00 走到 04:00，每一场先演示"不加中间件的惨剧"，再演示"中间件救场"。
 开场先从 API Server 读出同一批卡的三种视角：节点上的整数台账、Kueue 共享池、DRA 设备属性。
 
-### 1. 起集群
+### 1. 从零搭建并跑通
+
+以下命令适用于 Apple Silicon macOS 和 Ubuntu 24.04（x86-64）。需要联网和 `sudo` 权限，GPU 由 KWOK 模拟，无需 Docker。任选一组系统依赖命令，然后在**同一个终端**粘贴启动命令。
+
+**macOS（Apple Silicon）**
+
+如果还没有 Xcode Command Line Tools，运行 `xcode-select --install` 并完成安装。如果还没有 Homebrew，按 [Homebrew 官网](https://brew.sh/) 安装，并执行安装器最后给出的 `brew shellenv` 命令。
+
 ```bash
-make cluster-up-lite   # 不需要 Docker：KWOK 二进制控制面 + 本地进程 Kueue / miniai-scheduler + 实验室，约 5–10 分钟
-# 或
-make cluster-up        # 有 Docker 时：kind + KWOK + Kueue
+brew install openssl@3 &&
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"
 ```
 
-需要 `kwokctl`、`kubectl`、`go`、[uv](https://docs.astral.sh/uv/)。`make cluster-down` 清理。
+**Ubuntu 24.04（x86-64）**
+
+```bash
+sudo apt-get update &&
+sudo apt-get install -y ca-certificates curl git make openssl
+```
+
+**下载、启动并运行五场演示**
+
+在你希望存放代码的目录执行。命令会新建 `nano-ai-computing-platform-demo`，检出演示对应的提交，并按 `backend/uv.lock` 安装 Python 依赖。
+
+```bash
+git clone https://github.com/vInThePrism/nano-ai-computing-platform.git nano-ai-computing-platform-demo &&
+cd nano-ai-computing-platform-demo &&
+git switch --detach aec399f8135818f451df2bd2874b68a6648582ac &&
+demo_dir="$PWD/.git/miniai-demo" &&
+mkdir -p "$demo_dir/bin" &&
+platform="$(uname -s | tr '[:upper:]' '[:lower:]')" &&
+arch="$(uname -m | sed 's/^x86_64$/amd64/')" &&
+curl -fsSL "https://go.dev/dl/go1.26.12.$platform-$arch.tar.gz" -o "$demo_dir/go.tar.gz" &&
+tar -xzf "$demo_dir/go.tar.gz" -C "$demo_dir" &&
+curl -fsSL https://astral.sh/uv/0.13.13/install.sh -o "$demo_dir/install-uv.sh" &&
+UV_UNMANAGED_INSTALL="$demo_dir/bin" sh "$demo_dir/install-uv.sh" &&
+export PATH="$demo_dir/bin:$demo_dir/go/bin:$PATH" &&
+curl -fsSL "https://github.com/kubernetes-sigs/kwok/releases/download/v0.8.0/kwokctl-$platform-$arch" -o "$demo_dir/bin/kwokctl" &&
+curl -fsSL "https://dl.k8s.io/release/v1.35.0/bin/$platform/$arch/kubectl" -o "$demo_dir/bin/kubectl" &&
+chmod +x "$demo_dir/bin/kwokctl" "$demo_dir/bin/kubectl" &&
+uv sync --project backend --python 3.12 --locked &&
+export PATH="$PWD/backend/.venv/bin:$PATH" &&
+export KWOK_WORKDIR="$demo_dir/kwok" KUBECONFIG="$demo_dir/kubeconfig" &&
+export KWOK_KUBE_VERSION=v1.35.0 KWOK_VERSION=v0.8.0 UV_PYTHON=3.12 UV_LOCKED=1 &&
+make cluster-up-lite &&
+kubectl get nodes -l miniai.io/pool=lab -L cloud.miniai.io/rack &&
+kubectl get clusterqueues &&
+make story
+```
+
+第一次启动会下载 Kubernetes 控制面并编译 Go 组件。Kueue 会通过 `sudo` 把本地证书写到 `/etc/kueue/metrics/certs`，可能提示输入系统密码。启动后应看到 4 个实验室节点和 `research`、`quant` 队列，再依次看到五场演示。
+
+如果中途失败，命令会停在报错处。保留这个终端，先看失败的命令。若集群已部分创建且需要重新启动，在本次演示目录运行 `make cluster-down`，再运行 `make cluster-up-lite && make story`。演示结束后也可在同一终端运行 `make cluster-down` 清理集群。
+
+Docker 环境也可以使用 kind，参考 [CI 的集群配置](.github/workflows/ci.yml) 和 [项目总览](docs/overview.md)。
 
 ### 2. 演示
 
 ```bash
-make story             # 序章 + 五场 + 收尾，全程约 70 秒
-make story PAUSE=1     # 每一步停下来等回车，边讲边按（推荐面试时用）
-make story ACT=0900    # 只跑一场：0900 / 1200 / 2300 / 0200 / 0400
-make story DEEP=1      # 每场再加追问场景（原生抢占对照、Gang 放在哪一层、机柜装箱插件、MultiKueue）
-make story OFFLINE=1   # 集群没起来时的兜底：只跑离线回放，其余打印讲解
+make story
+make story PAUSE=1
+make story ACT=0900
+make story DEEP=1
+make story OFFLINE=1
 ```
 
-参数可以组合，例如 `make story ACT=2300 DEEP=1 PAUSE=1`。
+`PAUSE=1` 每一步等回车。`ACT` 可选 `0900`、`1200`、`2300`、`0200`、`0400`。`DEEP=1` 加跑追问场景，`OFFLINE=1` 只跑离线回放。参数可以组合，例如 `make story ACT=2300 DEEP=1 PAUSE=1`。
 
 ### 3. 你会看到什么
 
