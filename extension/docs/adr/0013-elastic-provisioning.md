@@ -25,7 +25,7 @@ GPU 机器贵、开机慢，库存有限。经典 cluster-autoscaler 的触发�
 - 弹性池（`deploy/cluster/autoscaling/elastic.yaml`）：ResourceFlavor `h800-elastic`（节点开始时一台都没有），
   ClusterQueue `research-burst` 挂 AdmissionCheck `atomic-scale-up`（ProvisioningRequestConfig，类名
   `best-effort-atomic-scale-up.autoscaling.x-k8s.io`，`managedResources: [nvidia.com/gpu]`，失败退避重试）。
-- 实验室没有云：`miniai.lab.autoscaler.FakeCloud` 扮演 autoscaler，有"库存"概念，两种模式都实现，
+- 实验室没有云：`miniai_ext.lab.autoscaler.FakeCloud` 扮演 autoscaler，有"库存"概念，两种模式都实现，
   `pod-driven`（经典）和 `atomic`（回答 ProvisioningRequest），KWOK 节点就是"买来的机器"，空闲后缩容。
 - ProvisioningRequest CRD 固定到 Kueue v0.21.0 构建时用的 autoscaler 提交；Kueue 启动时 CRD 必须已存在，否则不启用这个检查。
 

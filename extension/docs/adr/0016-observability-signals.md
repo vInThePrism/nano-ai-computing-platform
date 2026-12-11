@@ -11,7 +11,7 @@ ADR-0011 定了统一身份模型（tenant → job → pod → node → gpu_uuid
 
 排队、准入检查（等扩容）、调度、kubelet 拉起，这些等待发生在 Kueue、autoscaler、kube-scheduler 里，平台改不了它们的代码。
 但它们都把"什么时候做完了自己那一步"写在了对象上（Workload 条件的 lastTransitionTime、Pod 的 PodScheduled/startTime）。
-`miniai.lab.tracing.job_spans()` 把这些时间点变成 OpenTelemetry span：
+`miniai_ext.lab.tracing.job_spans()` 把这些时间点变成 OpenTelemetry span：
 
 ```
 training-job quant/alpha-sweep

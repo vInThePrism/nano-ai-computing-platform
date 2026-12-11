@@ -33,14 +33,14 @@ ghcr.io 在一些网络环境（例如国内）很慢或不可达，而 PyPI 镜
 | **Kustomize**（`kubectl apply -k`） | kubectl 内置，不需要额外工具；base 加 overlay 的方式清楚表达"两种部署形态只差几行" |
 | Helm | 适合分发给别人安装、参数很多的场景；需要模板语言和额外的 CLI |
 
-**决定**：本地用 Compose，集群用 Kustomize（`deploy/k8s/`）：
+**决定**：本地用 Compose，集群用 Kustomize（`extension/deploy/k8s/`，重组后归入扩展）：
 
 - `base`：Namespace、最小权限 RBAC、后端和前端的 Deployment 与 Service、三种探针、资源 requests/limits、
   安全上下文（非 root、只读根文件系统、drop ALL capabilities、seccomp RuntimeDefault）；
 - `overlays/simulated`：内置调度器，SQLite 放在 PVC 上；
 - `overlays/kubernetes`：平台以 ServiceAccount 身份驱动自己所在的集群，任务变成 Job，进程无状态。
 
-GPUTask 控制器的部署清单由 kubebuilder 生成在 `controllers/go-gputask/config/`（`make deploy IMG=...`），不重复维护。
+GPUTask 控制器的部署清单由 kubebuilder 生成在 `extension/controllers/go-gputask/config/`（`make deploy IMG=...`），不重复维护。
 需要对外分发时，再用 `kubebuilder edit --plugins=helm/v2-alpha` 生成 Helm chart。
 
 **后端为什么是 `replicas: 1` 加 `strategy: Recreate`**：默认的锁模式是单写者（ADR-0004）。
@@ -95,7 +95,7 @@ Job 可增删改查；Pod 只读加 patch（模拟器的"完成"注解），**�
 
 ## 后果
 
-- 好处：`docker compose up` 或 `make deploy-kind` 一条命令就能起来；CI 会真正构建镜像、部署进 kind、通过 API 提交任务验证；故障恢复用的是 K8s 原生机制。
+- 好处：`docker compose up` 或 `make -C extension deploy-kind` 一条命令就能起来；CI 会真正构建镜像、部署进 kind、通过 API 提交任务验证；故障恢复用的是 K8s 原生机制。
 - 代价：Kustomize 不适合参数很多的分发场景；有状态的单写者后端不能直接扩副本。
 - 何时推翻：需要分发给外部团队时改用 Helm chart；需要高可用时，后端切到 transaction 模式（PostgreSQL）或加选主。
 

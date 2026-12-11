@@ -15,7 +15,7 @@ date: 2026-12-09
 3. **抢占**：高优先级作业来了，抢谁、怎么抢，才不会把一个训练作业"杀一半"？
 
 原生 K8s 的答案分别是：逐 Pod 调度（会死锁）、ResourceQuota（硬上限、不能借）、Pod 级 PriorityClass 抢占（爆炸半径大）。
-`miniai.lab` 里的场景 `gang`、`cohort`、`priority`、`native-preemption` 在真实 apiserver + Kueue 上把这三个坑和解法都跑了一遍。
+`miniai_ext.lab` 里的场景 `gang`、`cohort`、`priority`、`native-preemption` 在真实 apiserver + Kueue 上把这三个坑和解法都跑了一遍。
 
 ## 决策驱动因素
 

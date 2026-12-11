@@ -55,7 +55,7 @@ status:
 
 - Go 版：`controllers/go-gputask/`，由 `kubebuilder init` 和 `kubebuilder create api` 生成脚手架，
   `make manifests` 从 Go 类型上的 marker 生成 CRD 和 RBAC。**仓库里的 CRD 以这里生成的为准**，Python 版直接复用。
-- Python 版：`backend/src/miniai/controller/gputask_kopf.py`。
+- Python 版：`backend/src/miniai_ext/controller/gputask_kopf.py`。
 
 两个版本都写成**幂等的 reconcile**：确保 Job 存在，然后从头计算 status，状态没变就不写。
 kopf 本身是事件驱动的，但我们在每个事件处理函数里都调用同一个 `reconcile`，再加上 `on.resume`（控制器重启时对每个对象重新调和），

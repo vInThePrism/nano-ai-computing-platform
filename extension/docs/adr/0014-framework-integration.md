@@ -13,7 +13,7 @@ date: 2026-12-09
 ## 决策
 
 - 平台只做**统一的队列、配额、抢占和可观测层**；作业形态交给框架 operator。接入方式是 Kueue 的 integration
-  （`deploy/cluster/kueue/config-extra.yaml`：batch/job、jobset、rayjob、raycluster、pytorchjob、trainjob）。
+  （`../deploy/cluster/kueue/config-extra.yaml`：batch/job、jobset、rayjob、raycluster、pytorchjob、trainjob）。
 - 实验室实际跑 **KubeRay v1.8.0**（与 Kueue v0.21.0 依赖的版本一致），从 Go module proxy 编译后作为本地进程运行
   （`deploy/cluster/kuberay-local.sh`，CI 里同样）。
 - `build_ray_job()`：1 个 CPU head + N 个 GPU worker 的 RayJob；Kueue 把它当成一个 Workload 的两个 PodSet。

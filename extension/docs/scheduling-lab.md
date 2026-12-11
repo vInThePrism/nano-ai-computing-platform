@@ -1,5 +1,7 @@
 # 调度实验室：讲解逻辑 ↔ 代码 ↔ 演示 ↔ 测试
 
+> 路径约定：本文中的 `deploy/`、`backend/`、`scheduler/`、`sdk/`、`controllers/` 都相对于 `extension/` 目录；以 `../` 开头的指主线仓库根目录。命令在 `extension/` 下执行（或在根目录用 `make -C extension ...`）。
+
 这份文档把"K8s 与集群调度理解到什么程度"的讲解逻辑，逐段对应到仓库里能运行、能被 CI 证明的东西。
 讲的每一句话，都可以当场用一条命令跑给面试官看。
 
@@ -43,7 +45,7 @@ Cohort "lab"
 | 原生逐 Pod 调度：两个分布式作业并发，各占一半互等 | `DEMO=gang` 第一轮 | `k8s/workloads.py`（`Admission.NATIVE`）| 4 个 worker 跑、2 个 Pending，空转卡数 > 0；常见结果是两个作业都 2/3，即死锁 |
 | Kueue 整作业准入：要么全上、要么全等 | `DEMO=gang` 第二轮 | `Admission.KUEUE`：Job 先 `suspend` | 排队的作业 0 个 Pod，空转 0 卡；释放后整体放行 |
 | 静态 ResourceQuota 是死天花板，Cohort 保底 + 借用 + 收回 | `DEMO=cohort` | `deploy/cluster/lab/kueue.yaml` | research 借满 32 卡 → quant 来了，正好收回 2 个借出的作业，原因 `InCohortReclamation` → quant 结束后自动重新借 |
-| 整作业级抢占 + checkpoint | `DEMO=priority` | `deploy/cluster/priorities.yaml`（WorkloadPriorityClass）| 低优先级作业 2 个 rank 一起挂起（`InClusterQueue`），保底内的作业不受影响 |
+| 整作业级抢占 + checkpoint | `DEMO=priority` | `../deploy/cluster/priorities.yaml`（WorkloadPriorityClass）| 低优先级作业 2 个 rank 一起挂起（`InClusterQueue`），保底内的作业不受影响 |
 | 弹性扩容：先确认能买齐整批机器再准入 | `DEMO=elastic` | `deploy/cluster/autoscaling/`，`lab/autoscaler.py`，ADR-0013 | 按 Pod 扩容：库存 3 台时买 3 台、3/4 rank 空转 24 卡；ProvisioningRequest：一台不买、0 个 Pod，补货后一次买齐 4 台再放行，结束后缩容 |
 | 不可信代码进 Kata 虚机，虚机开销计入租户配额 | `DEMO=kata` | `deploy/cluster/runtime/`，`Lab.with_runtime_scheduling`，ADR-0017 | Kata 作业只落 rack-2，Kueue 记账多 2 CPU + 4Gi，runc 作业 0；发现 Kueue TAS 看不到 RuntimeClass 的 nodeSelector，平台提交时补上 |
 | 租户网络隔离 | `deploy/cluster/network/verify.sh`（CI，kind） | `deploy/cluster/network/`，ADR-0017 | 真实数据包：同租户 OK、跨租户 BLOCKED、monitoring OK；RDMA 走 Multus + SR-IOV 第二网卡（`rdma_rails`，单测） |
@@ -79,7 +81,7 @@ Cohort "lab"
 
 **追问 1：Gang 放准入层（Kueue）和调度器层（Volcano / Coscheduling）有什么区别？**
 侵入性 vs. 物理碎片感知。证据：`gang` 场景里 Kueue 不创建排队作业的 Pod；但准入只看配额和拓扑域容量，
-所以配置了 `waitForPodsReady`（`deploy/cluster/kueue/config-extra.yaml`）和 TAS 兜底。详见 ADR-0009。
+所以配置了 `waitForPodsReady`（`../deploy/cluster/kueue/config-extra.yaml`）和 TAS 兜底。详见 ADR-0009。
 现在三种都能当场对比：`gang-layers` 场景里调度层 Gang（Coscheduling、1.35 原生 Workload API）保证每个 Pod 真的有节点，
 但等待时把机器预留着，连 1x4 的小任务都进不来；Kueue 的排队作业不占任何资源。结论是两层叠加，详见 ADR-0012。
 

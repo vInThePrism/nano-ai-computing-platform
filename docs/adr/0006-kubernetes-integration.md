@@ -34,7 +34,7 @@ date: 2026-12-05
 **决定：KWOK 作为假 GPU 节点，提供两种拓扑。**
 
 - `make cluster-up`：**kind（1 个真实节点，运行 Kueue 和平台本身）+ KWOK 控制器（2 个假 GPU 节点）**。这是 CI 和推荐的本地方式。
-- `make cluster-up-lite`：`kwokctl --runtime binary`，整个控制面以本地进程运行，**不需要 Docker**，几秒钟就能起来，但不包含 Kueue。
+- `make cluster-up-kwok`：`kwokctl --runtime binary`，整个控制面以本地进程运行，**不需要 Docker**；Kueue 从源码编译后作为本地进程运行（`deploy/cluster/kueue-local.sh`）。
 
 Pod 生命周期用 `deploy/cluster/kwok-stages.yaml` 描述。它基于 KWOK 官方的 `stage-fast.yaml`，
 只把"Job 的 Pod 立刻完成"这个 Stage 换成了两个平台自定义的 Stage：
@@ -56,7 +56,7 @@ Pod 生命周期用 `deploy/cluster/kwok-stages.yaml` 描述。它基于 KWOK �
 写在 `limits` 里（扩展资源要求 requests 等于 limits，只写 limits 即可）。平台的元数据（显示名、优先级、提交序号）
 放在 label 和 annotation 里，**K8s 本身就是这个模式下的数据库**，平台进程无状态，重启后重新 list 一遍就恢复了。
 
-生成逻辑在 `backend/src/miniai/k8s/objects.py::build_job`，是纯函数，有单元测试。
+生成逻辑在 `backend/src/miniai/k8s/job.py::build_job`（Kueue 相关字段在 `kueue.py`），是纯函数，有单元测试（`backend/tests/step2_job/`、`step4_kueue/`）。
 
 ## 3. 排队和放置由谁负责：三种实现
 

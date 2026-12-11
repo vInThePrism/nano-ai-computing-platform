@@ -1,5 +1,7 @@
 # 一家 AI 公司的一天：五场事故，五类中间件（面试讲稿）
 
+> 路径约定：本文中的 `deploy/`、`backend/`、`scheduler/`、`sdk/`、`controllers/` 都相对于 `extension/` 目录；以 `../` 开头的指主线仓库根目录。命令在 `extension/` 下执行（或在根目录用 `make -C extension ...`）。
+
 > 主线：**训推混部 + 潮汐调度**。白天抢推理、晚上跑训练，原生 Kubernetes 会接连出五场烧钱的事故；
 > 每一个中间件，本质上都是为了堵住其中一场。
 >
@@ -92,8 +94,8 @@ make story OFFLINE=1          # 集群没起来时的兜底：只跑离线回放
   宽限期内存 checkpoint 是训练程序自己的事（或者靠周期性 checkpoint）。
 - 被信号杀死的 Pod 退出码是 137，不能被当成业务失败：仓库里的 podFailurePolicy 区分 1–127（程序错误，直接失败）和 128+（被杀，重试）。
 
-**仓库对应**：`deploy/cluster/lab/kueue.yaml`（Cohort、保底、借用上限、收回策略）、`deploy/cluster/priorities.yaml`（WorkloadPriorityClass 和 Pod PriorityClass 两套）、
-`backend/src/miniai/k8s/workloads.py`（`Admission.KUEUE` 先 suspend 再交给 Kueue）、ADR-0009。追问场景：`DEMO=native-preemption`、`DEMO=priority`、`DEMO=why-queued`（被谁抢占的）。
+**仓库对应**：`deploy/cluster/lab/kueue.yaml`（Cohort、保底、借用上限、收回策略）、`../deploy/cluster/priorities.yaml`（WorkloadPriorityClass 和 Pod PriorityClass 两套）、
+`backend/src/miniai_ext/workloads.py`（`Admission.KUEUE` 先 suspend 再交给 Kueue）、ADR-0009。追问场景：`DEMO=native-preemption`、`DEMO=priority`、`DEMO=why-queued`（被谁抢占的）。
 
 **边界**：真实推理是 Deployment / LeaderWorkerSet + HPA/KEDA 扩容，由 Kueue 的 pod integration 按 Pod 准入；这里用 16 个单卡 Pod 的 Job 代替，配额、优先级、收回的路径一样。
 
@@ -114,7 +116,7 @@ make story OFFLINE=1          # 集群没起来时的兜底：只跑离线回放
 1. **装箱（Best Fit / `MostAllocated`）**：调度器故意把单卡推理往已经半满的机器上塞。
    离线：best-fit 塞满一台再用下一台，留出 8 台整机，训练立刻放下。
    现场：交给 `miniai-scheduler`（`NodeResourcesFit` 改成 `MostAllocated` + 自己写的 GangTopology 打分插件），8 个推理全在一台机器上，8 卡训练直接跑起来。
-   这就是平台第一版调度器里就写过的 best-fit（`backend/src/miniai/core/placement.py`），在 K8s 里换成了调度器插件。
+   这就是平台第一版调度器里就写过的 best-fit（`../backend/src/miniai/core/placement.py`），在 K8s 里换成了调度器插件。
 2. **切分（MIG / MPS / vGPU）**：轻量模型用不满一张卡，就把一张物理卡切成几份。📖 本环境没有真 GPU，只讲：
    - MIG 是硬切：显存和 SM 隔离，故障隔离好；但切法固定，改切法要先清空这张卡。
    - MPS / 时间片是软共享：灵活，但没有显存隔离，一个进程 OOM 可能连累邻居。
@@ -127,7 +129,7 @@ make story OFFLINE=1          # 集群没起来时的兜底：只跑离线回放
 - 代价：装箱让一台机器挂掉时影响更多推理副本，所以线上推理还要配 PodDisruptionBudget、多副本跨机；装箱的是"小推理"，不是同一个服务的全部副本。
 
 **仓库对应**：`scheduler/pkg/gangtopology/`（Go，Score 插件）、`deploy/cluster/scheduler/config.yaml`（MostAllocated / miniai-spread 两个 profile）、
-`backend/src/miniai/core/placement.py`（BestFit / WorstFit）、ADR-0003、ADR-0012。追问场景：`DEMO=rack-packing`（Go 回放 2000 个作业：大作业放下 36 → 92）。
+`../backend/src/miniai/core/placement.py`（BestFit / WorstFit）、ADR-0003、ADR-0012。追问场景：`DEMO=rack-packing`（Go 回放 2000 个作业：大作业放下 36 → 92）。
 
 **讲之前改一个数字**：原稿说"10 台机器、8 个单卡推理撒在 8 台上，就凑不出整机"。其实还剩 2 台没被碰过，8 卡训练放得下。
 要么说"10 个单卡推理撒在 10 台上"（离线回放就是这么跑的），要么说"8 台机器的集群"。
@@ -153,8 +155,8 @@ make story OFFLINE=1          # 集群没起来时的兜底：只跑离线回放
 - 调度层（Coscheduling、Volcano、K8s 1.35 原生 Workload API）：保证每个 Pod 真的有节点，但等待期间要把机器预留着，连小任务都进不来。
 - 结论是两层叠加。`make story ACT=2300 DEEP=1` 会再跑 `gang-layers`，现场对比三种实现。
 
-**仓库对应**：`backend/src/miniai/k8s/workloads.py`（`Admission.NATIVE / KUEUE / COSCHEDULING / WORKLOAD_API` 四种准入）、
-`deploy/cluster/kueue/`（`waitForPodsReady`）、ADR-0009、ADR-0012。
+**仓库对应**：`backend/src/miniai_ext/workloads.py`（`Admission.NATIVE / KUEUE / COSCHEDULING / WORKLOAD_API` 四种准入）、
+`../deploy/cluster/kueue/`（`waitForPodsReady`）、ADR-0009、ADR-0012。
 
 ---
 
@@ -181,7 +183,7 @@ make story OFFLINE=1          # 集群没起来时的兜底：只跑离线回放
 仓库里有 Multus + SR-IOV 清单和 `TrainingJob.rdma_rails`（每条 rail 一张 VF、`IPC_LOCK`、`NCCL_IB_HCA`），由单测检查；
 DRA 场景里的 `matchAttribute: resource.kubernetes.io/pcieRoot` 就是"GPU 和网卡在同一个 PCIe 交换机下"的声明式写法。KWOK 没有数据面，带宽没有测。
 
-**仓库对应**：`deploy/cluster/lab/kueue.yaml`（Topology 对象）、`deploy/cluster/lab/dra.yaml`、`backend/src/miniai/core/gputopo.py`、
+**仓库对应**：`deploy/cluster/lab/kueue.yaml`（Topology 对象）、`deploy/cluster/lab/dra.yaml`、`../backend/src/miniai/core/gputopo.py`、
 `deploy/cluster/network/`、ADR-0010、ADR-0017。追问场景：`DEMO=rack-packing`（调度器插件侧的机柜收拢）。
 
 ---
@@ -205,8 +207,8 @@ DRA 场景里的 `matchAttribute: resource.kubernetes.io/pcieRoot` 就是"GPU �
 - "我的任务为什么不跑了"：Kueue 的 Preempted 条件里只有 Workload UID，平台反查成 `preempted by quant/alpha-sweep`；
   同一份时间点导出成 OpenTelemetry trace，Pod span 带节点和 GPU UUID，从 trace 里慢的 rank 直接跳到那几张卡的曲线。
 
-**仓库对应**：`deploy/cluster/autoscaling/`、`backend/src/miniai/lab/autoscaler.py`（FakeCloud）、`backend/src/miniai/lab/observability.py`、
-`backend/src/miniai/lab/tracing.py`、`deploy/observability/`（告警规则 + promtool 测试）、ADR-0013、ADR-0016。追问场景：`DEMO=multikueue`（多机房一个全局队列）。
+**仓库对应**：`deploy/cluster/autoscaling/`、`backend/src/miniai_ext/lab/autoscaler.py`（FakeCloud）、`backend/src/miniai_ext/lab/observability.py`、
+`backend/src/miniai_ext/lab/tracing.py`、`deploy/observability/`（告警规则 + promtool 测试）、ADR-0013、ADR-0016。追问场景：`DEMO=multikueue`（多机房一个全局队列）。
 
 **边界**：云厂商由 FakeCloud 扮演（创建 KWOK 节点），ProvisioningRequest 协议和 Kueue 一侧是真的；GPU 指标由 FakeDcgm 生成，标签和真实 DCGM Exporter 相同；
 trace 精度是秒，从对象时间戳反推。
