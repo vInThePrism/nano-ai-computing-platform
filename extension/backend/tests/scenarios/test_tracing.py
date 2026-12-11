@@ -6,7 +6,7 @@ from typing import Any
 
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from miniai.lab.tracing import export, job_spans, provider, tree
+from miniai_ext.lab.tracing import export, job_spans, provider, tree
 
 T = "2026-12-09T10:00:{:02d}Z"
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from miniai.k8s.objects import JobSpec, QueueMode, build_job, priority_tier
-from miniai.k8s.workloads import (
+from miniai.k8s.job import JobSpec, QueueMode, build_job, priority_tier
+from miniai_ext.workloads import (
     POD_GROUP_LABEL,
     SCHEDULER_NAME,
     WORKLOAD_POD_GROUP,

@@ -12,11 +12,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from miniai.api.app import create_app
-from miniai.api.training import get_lab
-from miniai.k8s.workloads import Admission, Topology, TrainingJob
-from miniai.lab.cluster import JobView, Snapshot
 from miniai.settings import Settings
+from miniai_ext.app import create_app
+from miniai_ext.lab.cluster import JobView, Snapshot
+from miniai_ext.training import get_lab
+from miniai_ext.workloads import Admission, Topology, TrainingJob
 
 
 class RecordingLab:

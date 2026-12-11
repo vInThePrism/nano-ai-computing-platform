@@ -8,7 +8,6 @@ import hypothesis.strategies as st
 from hypothesis import given
 
 from miniai.core import TOPOLOGIES, Link, LowestIndex, Node, Scheduler, TopologyAware
-from miniai.lab.sim import simulate
 
 BRIDGED = TOPOLOGIES["pcie-bridged-8"]
 HGX = TOPOLOGIES["hgx-8"]
@@ -70,11 +69,3 @@ def test_scheduler_assigns_gpu_ids_with_the_topology() -> None:
     assert BRIDGED.link(*b) is Link.NV  # a count-only allocator would give [1, 2]
     s.submit("c", "c", 1)
     assert s.get("c").gpu_ids == [1]  # fills the broken pair first
-
-
-def test_replay_experiment_shows_the_gain() -> None:
-    naive = simulate(LowestIndex())
-    smart = simulate(TopologyAware())
-    assert naive.multi_gpu_jobs == smart.multi_gpu_jobs > 100
-    assert smart.nvlink_ok > naive.nvlink_ok + 0.2
-    assert smart.cross_numa < naive.cross_numa / 2

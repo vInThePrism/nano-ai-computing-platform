@@ -74,7 +74,9 @@ def test_identity_join_keys_match_the_dcgm_labels() -> None:
     )
     assert "on (namespace, pod)" in by_gpu["expr"]
     assert "group_left (tenant, miniai_job)" in by_gpu["expr"]
-    source = (Path(__file__).resolve().parents[2] / "src/miniai/lab/observability.py").read_text()
+    source = (
+        Path(__file__).resolve().parents[2] / "src/miniai_ext/lab/observability.py"
+    ).read_text()
     for label in ("UUID", "Hostname", "namespace", "pod"):
         assert f'"{label}":' in source
 

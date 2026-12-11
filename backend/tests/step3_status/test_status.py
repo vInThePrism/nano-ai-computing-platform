@@ -1,66 +1,16 @@
-"""Unit tests for Task <-> Kubernetes object mapping (no cluster needed)."""
+"""STEP 3 — 状态读回：Job 条件 + Pod 阶段 -> 平台任务状态（状态映射表）。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from miniai.core import Node, TaskStatus
-from miniai.k8s.objects import (
-    A_CANCELED,
-    A_DURATION,
-    GPU,
-    HOSTNAME,
-    KUEUE_QUEUE,
-    KUEUE_TAS_REQUIRED,
-    JobSpec,
-    QueueMode,
-    build_job,
-    gpu_nodes,
-    node_usage,
-    task_from_job,
-)
+from miniai.k8s.job import A_CANCELED, GPU, JobSpec, QueueMode, build_job
+from miniai.k8s.status import gpu_nodes, node_usage, task_from_job
 
 SPEC = JobSpec("abc123", "llama sft", 2, priority=3, duration_s=1.5, seq=7)
 
 
-def test_native_job_runs_immediately() -> None:
-    job = build_job(SPEC, QueueMode.NATIVE, "miniai")
-    assert job["metadata"]["name"] == "task-abc123"
-    assert job["spec"]["suspend"] is False
-    assert job["spec"]["backoffLimit"] == 3
-    c = job["spec"]["template"]["spec"]["containers"][0]
-    assert c["resources"]["limits"] == {GPU: "2"}
-    assert job["spec"]["template"]["metadata"]["annotations"][A_DURATION] == "1500ms"
-    assert KUEUE_QUEUE not in job["metadata"]["labels"]
-
-
-@pytest.mark.parametrize("mode", [QueueMode.KUEUE, QueueMode.PLATFORM])
-def test_queue_modes_create_suspended_jobs(mode: QueueMode) -> None:
-    assert build_job(SPEC, mode, "miniai")["spec"]["suspend"] is True
-
-
-def test_kueue_job_has_queue_label_and_tas_annotation() -> None:
-    job = build_job(SPEC, QueueMode.KUEUE, "miniai", local_queue="gpu-queue")
-    assert job["metadata"]["labels"][KUEUE_QUEUE] == "gpu-queue"
-    assert job["spec"]["template"]["metadata"]["annotations"][KUEUE_TAS_REQUIRED] == HOSTNAME
-
-
-def test_real_cluster_jobs_have_no_kwok_toleration() -> None:
-    job = build_job(SPEC, QueueMode.NATIVE, "miniai", simulate=False)
-    keys = {t["key"] for t in job["spec"]["template"]["spec"]["tolerations"]}
-    assert "kwok.x-k8s.io/node" not in keys
-
-
-def test_node_disruption_does_not_fail_the_task() -> None:
-    job = build_job(SPEC, QueueMode.NATIVE, "miniai")
-    rule = job["spec"]["podFailurePolicy"]["rules"][0]
-    assert rule == {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}
-    assert job["spec"]["template"]["spec"]["restartPolicy"] == "Never"  # required by the policy
-
-
-# ---------------------------------------------------------------- status mapping
 def _job(**over: Any) -> dict[str, Any]:
     job = build_job(SPEC, QueueMode.PLATFORM, "miniai")
     job["metadata"]["creationTimestamp"] = "2026-12-05T08:00:00Z"

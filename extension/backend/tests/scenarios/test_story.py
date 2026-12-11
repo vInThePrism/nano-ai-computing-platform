@@ -3,8 +3,8 @@ and its offline parts run without a cluster."""
 
 from __future__ import annotations
 
-from miniai.lab.__main__ import main
-from miniai.lab.story import ACTS, check_registry
+from miniai_ext.lab.__main__ import main
+from miniai_ext.lab.story import ACTS, check_registry
 
 
 def test_story_names_known_scenarios() -> None:

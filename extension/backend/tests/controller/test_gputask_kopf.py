@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-kopf_ctrl = pytest.importorskip("miniai.controller.gputask_kopf")
+kopf_ctrl = pytest.importorskip("miniai_ext.controller.gputask_kopf")
 
 
 def _job(suspend: bool = False, cond: str | None = None) -> dict[str, Any]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from miniai.lab.autoscaler import nodes_needed
+from miniai_ext.lab.autoscaler import nodes_needed
 
 
 @pytest.mark.parametrize(
