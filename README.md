@@ -35,6 +35,29 @@ curl -s $api/tasks -H 'content-type: application/json' -d '{"name":"d","gpus":5}
 curl -s $api/nodes                                                                   # 每台节点每张卡的占用
 ```
 
+### 面试演示：`./demo.sh`
+
+上面这组命令做成了一个按回车逐步执行的脚本：自动取出任务 a 的 ID，状态码 2xx 显示绿色、4xx 显示红色，JSON 自动格式化。
+
+```bash
+make demo-reset && make dev    # 终端 1：清空旧数据，从 0 负载开始
+./demo.sh                      # 终端 2：每按一次回车执行一步，共 8 步
+```
+
+| 步 | 动作 | 预期 |
+|---|---|---|
+| 1 | 提交 a（4 卡） | 201，RUNNING，node-a |
+| 2 | 提交 b（2 卡） | 201，RUNNING，node-b，6 张卡全满 |
+| 3 | 提交 c（1 卡） | 201，QUEUED，带排队原因和排队位置 |
+| 4 | 完成 a | 200，COMPLETED，释放 node-a 的 4 卡 |
+| 5 | 看任务列表 | c 已自动 RUNNING（放在 node-a） |
+| 6 | 再次完成 a | 409，状态机拒绝，卡的用量不变 |
+| 7 | 提交 d（5 卡） | 422 problem+json：大于最大单节点卡数，永远放不下 |
+| 8 | 查 `/nodes` | 每台节点每张卡被哪个任务占着，和页面卡位图一致 |
+
+建议分屏：左边浏览器开 http://localhost:5173（另一个标签页开 http://localhost:8000/docs ），右边终端跑脚本。
+如果后端里已经有任务，脚本会先提示你重置。`NO_PAUSE=1 ./demo.sh` 不等回车一口气跑完，可以用来提前自检；`API=...` 可以换后端地址。
+
 ## 笔试要求对照
 
 | 要求 | 实现 | 在哪里 |
