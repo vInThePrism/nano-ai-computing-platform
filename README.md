@@ -9,18 +9,50 @@
 
 ## 快速开始
 
-需要 [uv](https://docs.astral.sh/uv/getting-started/installation/)（Python 包管理器，会自动下载 Python 3.12）、Node.js 22 和 make。
+### 0. 前置条件（只装一次）
+
+需要 git、make、[uv](https://docs.astral.sh/uv/getting-started/installation/)（Python 包管理器，会自动下载 Python 3.12）、Node.js 22 和 python3（`demo.sh` 用它格式化 JSON）。macOS 上：
 
 ```bash
-git clone https://github.com/vInThePrism/nano-ai-computing-platform.git
-cd nano-ai-computing-platform
+xcode-select --install                              # git、make（已装过会提示已安装）
+curl -LsSf https://astral.sh/uv/install.sh | sh     # uv；装完新开一个终端
+brew install node@22 && brew link --force node@22    # 或者用 nvm：nvm install 22
+uv --version && node --version && make --version    # 三个都能打印版本就行
+```
+
+### 1. 拿到最新代码
+
+仓库是私有的，第一次 clone 推荐用 GitHub CLI（`brew install gh && gh auth login`），它会处理登录：
+
+```bash
+cd ~
+gh repo clone vInThePrism/nano-ai-computing-platform
+# 或者用 HTTPS（会要求输入 GitHub 用户名和 Personal Access Token，不是密码）：
+# git clone https://github.com/vInThePrism/nano-ai-computing-platform.git
+```
+
+**已经 clone 过**（提示"目标路径已经存在"）就不要再 clone，进目录更新到最新：
+
+```bash
+cd ~/nano-ai-computing-platform
+git status                 # 有本地改动的话，先 git stash 收起来，否则 pull 可能失败
+git switch main
+git pull
+```
+
+之后所有 `make` 命令都要**在仓库目录里**运行。看到 `No rule to make target` 一般是两种原因：当前目录不是仓库根目录（先 `cd ~/nano-ai-computing-platform`），或者代码太旧（先 `git pull`）。
+
+### 2. 启动
+
+```bash
+cd ~/nano-ai-computing-platform
 make dev
 ```
 
 打开 http://localhost:5173 。`make dev` 同时启动后端（http://localhost:8000 ，交互式 API 文档在 `/docs`）和前端，`Ctrl-C` 一起退出。
 这是模拟模式：两台节点 node-a(4 卡)、node-b(2 卡)，任务数据存在 `backend/data/miniai.db`，重启后恢复。
 
-没有 uv 时：`curl -LsSf https://astral.sh/uv/install.sh | sh`。只有 Docker 时：`docker compose up --build`，然后打开 http://localhost:8080 。
+只有 Docker 时：`docker compose up --build`，然后打开 http://localhost:8080 。
 
 用命令行走一遍题目的场景（另开一个终端，后端在运行）：
 
@@ -39,9 +71,16 @@ curl -s $api/nodes                                                              
 
 上面这组命令做成了一个按回车逐步执行的脚本：自动取出任务 a 的 ID，状态码 2xx 显示绿色、4xx 显示红色，JSON 自动格式化。
 
+开两个终端，**两个都先 `cd` 到仓库目录**：
+
 ```bash
-make demo-reset && make dev    # 终端 1：清空旧数据，从 0 负载开始
-./demo.sh                      # 终端 2：每按一次回车执行一步，共 8 步
+# 终端 1：清空旧数据，从 0 负载开始，然后起前后端（保持运行，不要关）
+cd ~/nano-ai-computing-platform
+make demo-reset && make dev
+
+# 终端 2：等终端 1 出现 "Uvicorn running on http://127.0.0.1:8000" 之后再跑
+cd ~/nano-ai-computing-platform
+./demo.sh                      # 每按一次回车执行一步，共 8 步
 ```
 
 | 步 | 动作 | 预期 |
@@ -79,7 +118,7 @@ make demo-reset && make dev    # 终端 1：清空旧数据，从 0 负载开始
 
 ## 代码怎么读：五步
 
-主线按五步搭起来，每一步的代码、测试和验证方法见 **[docs/steps/](docs/steps/README.md)**：
+主线按五步搭起来，每一步的代码、测试和验证方法见 **[docs/steps/](docs/steps/README.md)**（先读 **[从第一性原理讲这五步](docs/steps/first-principles.md)**，用人话讲每一步为什么这么做）：
 
 1. [骨架和假集群](docs/steps/step1-skeleton.md)：uv/ruff/mypy/pytest、`/healthz`、Makefile、CI；KWOK 假节点 node-a(4)、node-b(2)
 2. [任务变 Job](docs/steps/step2-job.md)：`k8s/job.py`
