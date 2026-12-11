@@ -26,7 +26,7 @@
 
 AI 最初给 Python 版控制器加了 `@kopf.timer` 做 30 秒定时 resync，单元测试全部通过。但在集群上 `kubectl delete gputask` 时命令卡住不返回。
 排查发现：kopf 为了在删除时能停掉定时器，会给**每个** GPUTask 加上 finalizer，控制器不在运行时对象就永远删不掉。
-处理：去掉定时器，依赖 `on.resume` 和 Job / Pod 事件触发（提交 `fix(controller): drop kopf timer…`），并把这个坑写进 [ADR-0007](adr/0007-gputask-controller.md)。
+处理：去掉定时器，依赖 `on.resume` 和 Job / Pod 事件触发（提交 `fix(controller): drop kopf timer…`），并把这个坑写进 [ADR-0007](../extension/docs/adr/0007-gputask-controller.md)。
 教训：单元测试测的是函数，测不到框架在对象上加了什么东西；控制器必须在真实 apiserver 上验证删除路径。
 
 **(2) Kueue 配额够了，但任务还是会被拆不下的节点"准入"**（发现方式：e2e 场景测试）

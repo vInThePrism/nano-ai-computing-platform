@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Local GPU "cluster" for development and CI:
+# STEP 1 + STEP 4: local GPU "cluster" for development and CI:
 #   kind (one real node: runs Kueue / the platform)  +  KWOK (fake GPU nodes node-a, node-b)
+#   + Kueue with the platform's queues (kueue/queues.yaml).
+# The story lab is added by extension/deploy/cluster/up-kind.sh on top of this.
 #
 # Requires: docker, kind, kubectl.   Usage: deploy/cluster/up-kind.sh [--no-kueue]
 set -euo pipefail
@@ -39,24 +41,12 @@ cm["data"][key] = yaml.safe_dump(cfg)
 for k in ("resourceVersion", "uid", "creationTimestamp", "managedFields"):
     cm["metadata"].pop(k, None)
 print(json.dumps(cm))' | kubectl apply -f -
-  # Must exist before Kueue (re)starts, or it skips the ProvisioningRequest check
-  # and the RayJob integration.
-  kubectl apply --server-side -f autoscaling/provisioningrequest-crd.yaml
-  if command -v go >/dev/null; then ./kuberay-local.sh; fi
   kubectl -n kueue-system rollout restart deployment/kueue-controller-manager
   kubectl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=300s
   kubectl apply -f priorities.yaml
   # the webhook can lag behind the deployment becoming Available
   for i in {1..30}; do kubectl apply -f kueue/queues.yaml && break; sleep 5; done
-  echo ">> scheduling lab (4 x 8 H800 in 2 racks, 2 tenants)"
-  lab/up.sh
-  if command -v go >/dev/null; then
-    echo ">> miniai-scheduler (Coscheduling + GangTopology) as a second scheduler"
-    ./scheduler-local.sh
-  else
-    echo ">> go not found: skipping miniai-scheduler (gang-layers / rack-packing scenarios need it)"
-  fi
 fi
 
 kubectl get nodes -L nvidia.com/gpu.product -o wide
-echo ">> ready. Try: MINIAI_BACKEND=kubernetes MINIAI_K8S_MODE=platform make dev-backend"
+echo ">> ready. Try: MINIAI_BACKEND=kubernetes MINIAI_K8S_MODE=kueue make dev-backend"

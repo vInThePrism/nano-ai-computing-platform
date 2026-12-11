@@ -13,11 +13,11 @@ WORKDIR /app
 # 1) dependencies only -> this layer is cached until uv.lock changes
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-install-project --extra controller
+    uv sync --locked --no-dev --no-install-project
 # 2) the project itself
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --extra controller --no-editable
+    uv sync --locked --no-dev --no-editable
 
 FROM python:3.12-slim-bookworm
 RUN useradd --uid 10001 --create-home app

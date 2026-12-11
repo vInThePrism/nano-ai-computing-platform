@@ -1,7 +1,7 @@
 # Kubernetes 设计说明（任务四）
 
 题目说"不要求实际部署"。这个项目选了方向 C，所以下面每个回答**都已经实现，并在 CI 的 kind 集群里验证过**。
-文中的路径都可以点开看代码。设计上的取舍见 [ADR-0006](adr/0006-kubernetes-integration.md)、[ADR-0007](adr/0007-gputask-controller.md)、[ADR-0008](adr/0008-deployment-and-operations.md)。
+文中的路径都可以点开看代码。设计上的取舍见 [ADR-0006](adr/0006-kubernetes-integration.md)、[ADR-0007](../extension/docs/adr/0007-gputask-controller.md)、[ADR-0008](adr/0008-deployment-and-operations.md)。
 
 ## 总览
 
@@ -38,7 +38,7 @@ flowchart TB
 - 最关键的是 **`spec.suspend`**：Job 可以先建出来"排队"，等资源到位再放行。Kueue 等 K8s 批队列都靠这个机制，平台调度器也用它。
   裸 Pod 一旦创建就会立即进入 kube-scheduler 的队列，没有办法"挂起"。
 
-字段映射（实现：[`backend/src/miniai/k8s/objects.py::build_job`](../backend/src/miniai/k8s/objects.py)）：
+字段映射（实现：[`backend/src/miniai/k8s/job.py::build_job`](../backend/src/miniai/k8s/job.py)）：
 
 | 平台任务 | Job 字段 |
 |---|---|
@@ -140,7 +140,7 @@ spec:
   clusterQueue: gpu-cluster-queue
 ```
 
-更进一步，项目还定义了 **`GPUTask` CRD**，让用户直接用 `kubectl` 提交任务，由控制器把它转换成 Job（Go 和 Python 两种实现，见 ADR-0007）：
+更进一步，项目还定义了 **`GPUTask` CRD**，让用户直接用 `kubectl` 提交任务，由控制器把它转换成 Job（Go 和 Python 两种实现，见 ADR-0007；代码在 [`extension/controllers/go-gputask`](../extension/controllers/go-gputask) 和 [`extension/backend/src/miniai_ext/controller`](../extension/backend/src/miniai_ext/controller)，属于扩展）：
 
 ```yaml
 apiVersion: miniai.io/v1alpha1
@@ -229,7 +229,7 @@ kubectl -n miniai get events --sort-by=.lastTimestamp --field-selector involvedO
 
 **平台怎么帮用户排查**：平台不让用户自己去敲 kubectl。三种模式都把"为什么还在排队"转换成页面上的一句话：
 native 模式取 Pod 的 `PodScheduled` 条件消息，kueue 模式取 Workload 的 `QuotaReserved` 条件消息，platform 模式取自己调度器的原因
-（实现：`backend/src/miniai/k8s/objects.py::task_from_job`）。
+（实现：[`backend/src/miniai/k8s/status.py::task_from_job`](../backend/src/miniai/k8s/status.py)，Kueue 原因见 [`kueue.py`](../backend/src/miniai/k8s/kueue.py)）。
 
 ## 4. 平台如何获取 Kubernetes 中任务的真实运行状态？
 
@@ -297,7 +297,7 @@ GPUTask 控制器用的是同一个机制：Go 版本由 controller-runtime 的�
 ## 本地复现
 
 ```bash
-make cluster-up        # kind + KWOK 假 GPU 节点 node-a(4) / node-b(2) + Kueue
+make cluster-up        # kind + KWOK 假 GPU 节点 node-a(4) / node-b(2) + Kueue（没有 Docker：make cluster-up-kwok）
 make e2e               # 三种模式各跑一遍任务三的 6 个场景
 ```
 

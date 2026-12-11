@@ -23,7 +23,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - run: uv python install 3.12
-      - run: cd backend && uv sync --locked --all-extras
+      - run: cd backend && uv sync --locked
       - run: make lint
       - run: make typecheck
       - run: make test
@@ -54,14 +54,56 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: make gen-api sdk
-      - name: Fail if generated files changed (frontend types, Python SDK)
-        run: git diff --exit-code frontend/src/api/ sdk/python/ && test -z "$(git status --porcelain sdk/python/)"
+      - run: make gen-api && make -C extension sdk
+      - name: Fail if generated files changed (frontend types, extension Python SDK)
+        run: git diff --exit-code frontend/src/api/ extension/sdk/python/ && test -z "$(git status --porcelain extension/sdk/python/)"
 
   e2e-kubernetes:
-    name: e2e on kind + KWOK + Kueue (queue modes, scheduling lab, SDK/CLI)
+    name: e2e on kind + KWOK + Kueue (STEP 3-5, native / kueue / platform)
     runs-on: ubuntu-latest
     needs: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: miniai
+          node_image: kindest/node:v1.35.0
+          config: deploy/cluster/kind-config.yaml
+      - uses: astral-sh/setup-uv@v6
+      - run: deploy/cluster/up-kind.sh
+      - name: STEP 1 check - fake GPU nodes advertise 4 and 2 GPUs
+        run: |
+          kubectl get nodes -L nvidia.com/gpu.count
+          test "$(kubectl get node node-a -o jsonpath='{.status.allocatable.nvidia\.com/gpu}')" = 4
+          test "$(kubectl get node node-b -o jsonpath='{.status.allocatable.nvidia\.com/gpu}')" = 2
+      - run: cd backend && uv sync --locked
+      - name: e2e (6 required scenarios x 3 queue modes, Kueue TAS reason, priority preemption)
+        run: make e2e
+      - name: Dump cluster state on failure
+        if: failure()
+        run: |
+          kubectl get nodes,pods,jobs -A -o wide
+          kubectl get workloads.kueue.x-k8s.io,clusterqueues -A || true
+          kubectl -n kueue-system logs deploy/kueue-controller-manager --tail=100 || true
+
+  # ---------------------------------------------------------------- extension/
+  extension-backend:
+    name: extension (lint, typecheck, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: extension/backend/uv.lock
+      - run: uv python install 3.12
+      - run: cd extension/backend && uv sync --locked --all-extras
+      - run: make -C extension check
+
+  extension-e2e:
+    name: extension e2e on kind (story lab, MultiKueue, network, SDK/CLI, in-cluster deploy)
+    runs-on: ubuntu-latest
+    needs: extension-backend
     steps:
       - uses: actions/checkout@v4
       # Three kind clusters (manager + 2 MultiKueue workers) exhaust the
@@ -75,21 +117,21 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-go@v5
         with:
-          go-version-file: scheduler/go.mod
-          cache-dependency-path: scheduler/go.sum
-      - run: deploy/cluster/up-kind.sh
+          go-version-file: extension/scheduler/go.mod
+          cache-dependency-path: extension/scheduler/go.sum
+      - run: extension/deploy/cluster/up-kind.sh
       - name: MultiKueue worker datacenters (two more kind clusters)
-        run: deploy/cluster/multikueue/up.sh
-      - run: cd backend && uv sync --locked --all-extras
-      - name: e2e (3 queue modes) + lab scenarios (gang, cohort, preemption, TAS, DRA, GPU fault)
-        run: make e2e
+        run: extension/deploy/cluster/multikueue/up.sh
+      - run: cd extension/backend && uv sync --locked --all-extras
+      - name: lab scenarios (gang, cohort, preemption, TAS, DRA, GPU fault, story acts)
+        run: make -C extension e2e
       - name: Tenant NetworkPolicy, real packets on kindnet (same tenant OK, other tenant BLOCKED)
-        run: deploy/cluster/network/verify.sh
+        run: extension/deploy/cluster/network/verify.sh
       - name: Generated SDK + miniai CLI against the live API
-        run: sdk/python/miniai-cli/smoke.sh
+        run: extension/sdk/python/miniai-cli/smoke.sh
       - name: Deploy the platform itself into the cluster and drive it through its API
         run: |
-          make deploy-kind
+          make -C extension deploy-kind
           kubectl -n miniai port-forward svc/frontend 8080:80 &
           sleep 5
           # Submit returns as soon as the Job exists (QUEUED); the platform scheduler
@@ -124,45 +166,45 @@ jobs:
           kubectl -n miniai logs deploy/backend --tail=100 || true
 
   observability-rules:
-    name: Prometheus rules (promtool check + unit tests)
+    name: extension Prometheus rules (promtool check + unit tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: promtool check rules / test rules
         run: |
-          docker run --rm -v "$PWD/deploy/observability/prometheus:/rules" -w /rules \
+          docker run --rm -v "$PWD/extension/deploy/observability/prometheus:/rules" -w /rules \
             --entrypoint promtool prom/prometheus:v3.16.0 check rules rules.yaml
-          docker run --rm -v "$PWD/deploy/observability/prometheus:/rules" -w /rules \
+          docker run --rm -v "$PWD/extension/deploy/observability/prometheus:/rules" -w /rules \
             --entrypoint promtool prom/prometheus:v3.16.0 test rules rules.test.yaml
 
   scheduler-plugin:
-    name: miniai-scheduler plugin (Go, unit + replay)
+    name: extension miniai-scheduler plugin (Go, unit + replay)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: scheduler
+        working-directory: extension/scheduler
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: scheduler/go.mod
-          cache-dependency-path: scheduler/go.sum
+          go-version-file: extension/scheduler/go.mod
+          cache-dependency-path: extension/scheduler/go.sum
       - run: go vet ./...
       - run: go test -v ./...
       - run: go build ./cmd/miniai-scheduler
 
   controller-go:
-    name: GPUTask controller (Go, envtest)
+    name: extension GPUTask controller (Go, envtest)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: controllers/go-gputask
+        working-directory: extension/controllers/go-gputask
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: controllers/go-gputask/go.mod
-          cache-dependency-path: controllers/go-gputask/go.sum
+          go-version-file: extension/controllers/go-gputask/go.mod
+          cache-dependency-path: extension/controllers/go-gputask/go.sum
       - run: go vet ./...
       - name: CRD and RBAC are regenerated from markers
         run: make manifests generate && git diff --exit-code

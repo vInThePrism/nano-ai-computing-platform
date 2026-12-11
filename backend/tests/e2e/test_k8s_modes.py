@@ -140,3 +140,40 @@ def test_kueue_priority_preemption() -> None:
     finally:
         rm.close()
         _delete_all_tasks(api)
+
+
+def test_fragmented_cluster_reason_differs_by_mode(rm: object) -> None:
+    """STEP 4 contrast: node-a has 1 free, node-b has 2 free, a 3-GPU task arrives.
+
+    3 GPUs are free in total but no single node has 3. Every mode keeps the task
+    QUEUED; what differs is *who* holds it back and what the user is told:
+
+    * kueue    - never admitted (TAS: no single kubernetes.io/hostname domain fits),
+                 so no Pod exists and no GPU quota is held; reason from the Workload.
+    * native   - the Pod exists and sits Pending; the reason is kube-scheduler's
+                 "Insufficient nvidia.com/gpu", which does not say it is fragmentation.
+    * platform - our own scheduler explains it (max free GPUs on one node).
+    """
+    from miniai.k8s import KubernetesResourceManager, QueueMode
+
+    assert isinstance(rm, KubernetesResourceManager)
+    first = rm.submit("hold-3", 3)
+    _eventually(lambda: rm.get_task(first.id).node == "node-a")
+    frag = rm.submit("frag-3", 3)
+    time.sleep(3)
+    t = rm.get_task(frag.id)
+    assert t.status is TaskStatus.QUEUED
+    reason = t.reason or ""
+    print(f"{rm.mode.value}: {reason}")
+    if rm.mode is QueueMode.KUEUE:
+        assert reason.startswith("Kueue:") and "topology" in reason.lower()
+        assert not [
+            p
+            for p in rm.pods.items()
+            if (p["metadata"].get("labels") or {}).get("miniai.io/task-id") == frag.id
+        ]
+    elif rm.mode is QueueMode.NATIVE:
+        assert reason.startswith("Pending (kube-scheduler)")
+        assert "nvidia.com/gpu" in reason
+    else:
+        assert reason.startswith("platform scheduler:")

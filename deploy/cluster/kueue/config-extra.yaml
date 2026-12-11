@@ -1,5 +1,6 @@
-# Kueue Configuration fields the platform relies on, shared by up-kind.sh
+# Kueue Configuration fields the platform relies on (STEP 4), shared by up-kind.sh
 # (merged into the kueue-manager-config ConfigMap) and kueue-local.sh.
+# extension/deploy/cluster/kueue-config-extra.yaml adds JobSet/Ray/Kubeflow.
 #
 # waitForPodsReady: Kueue admits a gang by *quota* (and TAS), but pods can still
 # fail to start (image pull, a node that just died, a stale topology snapshot).
@@ -15,8 +16,3 @@ waitForPodsReady:
 integrations:
   frameworks:
   - batch/job
-  - jobset.x-k8s.io/jobset
-  - ray.io/rayjob
-  - ray.io/raycluster
-  - kubeflow.org/pytorchjob
-  - trainer.kubeflow.org/trainjob
