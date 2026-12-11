@@ -115,7 +115,7 @@ jobs:
           node_image: kindest/node:v1.35.0
           config: deploy/cluster/kind-config.yaml
       - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: extension/scheduler/go.mod
           cache-dependency-path: extension/scheduler/go.sum
@@ -185,7 +185,7 @@ jobs:
         working-directory: extension/scheduler
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: extension/scheduler/go.mod
           cache-dependency-path: extension/scheduler/go.sum
@@ -201,7 +201,7 @@ jobs:
         working-directory: extension/controllers/go-gputask
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: extension/controllers/go-gputask/go.mod
           cache-dependency-path: extension/controllers/go-gputask/go.sum
