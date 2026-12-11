@@ -56,7 +56,7 @@ curl -s $api/nodes                                                              
 
 ## 代码怎么读：五步
 
-主线按五步搭起来，每一步的代码、测试和验证方法见 **[docs/steps/](docs/steps/README.md)**：
+主线按五步搭起来，每一步的代码、测试和验证方法见 **[docs/steps/](docs/steps/README.md)**（先读 **[从第一性原理讲这五步](docs/steps/first-principles.md)**，用人话讲每一步为什么这么做）：
 
 1. [骨架和假集群](docs/steps/step1-skeleton.md)：uv/ruff/mypy/pytest、`/healthz`、Makefile、CI；KWOK 假节点 node-a(4)、node-b(2)
 2. [任务变 Job](docs/steps/step2-job.md)：`k8s/job.py`
