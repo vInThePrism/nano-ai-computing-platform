@@ -2,7 +2,7 @@
 # 故事扩展（make story、调度实验室等）在 extension/Makefile：make -C extension help
 SHELL := bash
 .PHONY: help dev dev-backend dev-frontend lint fmt typecheck test check gen-api \
-        cluster-up cluster-up-kwok cluster-down e2e up images
+        cluster-up cluster-up-kwok cluster-down e2e up images demo-reset
 
 help:  ## 列出可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-16s %s\n",$$1,$$2}'
@@ -15,6 +15,9 @@ dev:  ## 一条命令起前后端（后端 :8000，页面 http://localhost:5173�
 	  (cd backend && uv run uvicorn miniai.api.app:app --port 8000) & \
 	  (cd frontend && npm run dev -- --strictPort) & \
 	  wait
+
+demo-reset:  ## 清空模拟模式的任务数据（面试演示前用，之后再 make dev）
+	rm -f backend/data/miniai.db backend/data/miniai.db-wal backend/data/miniai.db-shm
 
 dev-backend:  ## 只起后端（http://localhost:8000，API 文档 /docs）
 	cd backend && uv run uvicorn miniai.api.app:app --reload --port 8000
