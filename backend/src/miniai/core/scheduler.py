@@ -18,7 +18,7 @@ Design rules (see docs/adr/0003-scheduling-policy.md):
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .gputopo import TOPOLOGIES, GpuPicker, TopologyAware
@@ -56,6 +56,7 @@ class NodeUsage:
     allocations: dict[int, str]
     """GPU index -> task id holding it."""
     reserved_for: str | None = None
+    ready: bool = True
 
     @property
     def used(self) -> int:
@@ -121,6 +122,7 @@ class Scheduler:
                 gpu_model=n.gpu_model,
                 allocations=dict(sorted(alloc[n.name].items())),
                 reserved_for=reserved[1] if reserved and reserved[0] == n.name else None,
+                ready=n.ready,
             )
             for n in self.nodes
         ]
@@ -162,6 +164,18 @@ class Scheduler:
 
     def cancel(self, task_id: str) -> list[Task]:
         return self._finish(task_id, TaskStatus.CANCELED)
+
+    def set_node_ready(self, name: str, ready: bool) -> list[Task]:
+        """Mark a node Ready / NotReady and run a scheduling pass.
+
+        Running tasks are left alone either way: GPU ownership lives on the tasks,
+        so there is nothing to release. Returns the tasks that started (a node
+        becoming Ready may unblock the queue).
+        """
+        if name not in {n.name for n in self.nodes}:
+            raise InvalidRequestError(f"unknown node {name}")
+        self.nodes = tuple(replace(n, ready=ready) if n.name == name else n for n in self.nodes)
+        return self.schedule()
 
     def due_for_completion(self, now: float) -> list[Task]:
         """RUNNING tasks whose simulated duration has elapsed (simulated executor)."""
@@ -236,7 +250,7 @@ class Scheduler:
         self._reservation = None
 
         for task in self.queue():
-            candidates = [n for n in self.nodes if n.name != reserved_node]
+            candidates = [n for n in self.nodes if n.ready and n.name != reserved_node]
             free = {n.name: len(free_ids[n.name]) for n in candidates}
             node = self.placement.choose(task.gpus, candidates, free)
             if node is not None:
@@ -255,21 +269,29 @@ class Scheduler:
                 break
             if self.queueing is QueueingStrategy.BACKFILL_RESERVE and reserved_node is None:
                 reserved_node = self._pick_reservation(task, free_ids)
-                self._reservation = (reserved_node, task.id)
+                if reserved_node is not None:
+                    self._reservation = (reserved_node, task.id)
         return started
 
-    def _pick_reservation(self, task: Task, free_ids: dict[str, list[int]]) -> str:
-        # Reserve the node that can host the task and is closest to fitting it.
-        able = [n for n in self.nodes if n.gpus >= task.gpus]
+    def _pick_reservation(self, task: Task, free_ids: dict[str, list[int]]) -> str | None:
+        # Reserve the Ready node that can host the task and is closest to fitting it.
+        # A reservation on a NotReady node would protect nothing, so none is made.
+        able = [n for n in self.nodes if n.ready and n.gpus >= task.gpus]
+        if not able:
+            return None
         return max(able, key=lambda n: (len(free_ids[n.name]), -n.gpus, n.name)).name
 
     def _queue_reason(
         self, task: Task, free_ids: dict[str, list[int]], reserved: str | None
     ) -> str:
-        best = max((len(v) for k, v in free_ids.items() if k != reserved), default=0)
+        ready = {n.name for n in self.nodes if n.ready}
+        best = max((len(v) for k, v in free_ids.items() if k in ready and k != reserved), default=0)
         msg = f"waiting for {task.gpus} free GPUs on one node (max free now: {best})"
         if reserved:
             msg += f"; {reserved} is reserved for an earlier task"
+        not_ready = [n.name for n in self.nodes if not n.ready]
+        if not_ready:
+            msg += f"; NotReady: {', '.join(not_ready)}"
         return msg
 
     def check_invariants(self) -> None:

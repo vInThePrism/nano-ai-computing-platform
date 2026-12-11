@@ -14,6 +14,7 @@ class NodeSpec(BaseModel):
     name: str
     gpus: int = Field(gt=0)
     gpu_model: str = "generic"
+    ready: bool = True
 
 
 class Settings(BaseSettings):
