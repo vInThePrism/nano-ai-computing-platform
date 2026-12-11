@@ -1,0 +1,77 @@
+[project]
+name = "miniai-extension"
+version = "0.1.0"
+description = "Extensions beyond the five steps: scheduling lab, training-jobs API, GPUTask controller"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "miniai",
+    "opentelemetry-exporter-otlp-proto-http>=1.46",
+    "opentelemetry-sdk>=1.46",
+]
+
+[project.optional-dependencies]
+controller = [
+    "kopf>=1.45.2",
+]
+
+[tool.uv.sources]
+# The main platform package, used as-is (the extension never patches it).
+miniai = { path = "../../backend", editable = true }
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-cov>=6.0",
+  "hypothesis>=6.120",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "httpx>=0.29.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/miniai_ext"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# The lab narrates in Chinese for the demo; long narration lines are intended.
+"src/miniai_ext/lab/*" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["miniai", "miniai_ext"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["kubernetes", "kubernetes.*"]
+follow_untyped_imports = false
+ignore_missing_imports = true
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+# kopf type-checks handler signatures against full keyword protocols; handlers
+# that accept a subset of kwargs (the documented style) fail strict arg-type.
+module = ["miniai_ext.controller.*"]
+disable_error_code = ["arg-type"]
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+module = ["miniai_ext.workloads"]
+disallow_untyped_calls = false

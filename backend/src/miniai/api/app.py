@@ -1,4 +1,14 @@
-"""FastAPI application: REST API under /api/v1 plus health probes."""
+"""FastAPI application: REST API under /api/v1 plus health probes.
+
+* STEP 1  create_app(), /healthz, /readyz      the skeleton
+* STEP 2  POST /api/v1/tasks, GET /api/v1/tasks build_resource_manager() picks the backend
+* STEP 3  GET /tasks/{id}, POST .../complete, POST .../cancel
+* STEP 5  request validation (schemas.py) and problem+json errors (errors.py)
+
+The simulated backend (MINIAI_BACKEND=simulated, the default) and the Kubernetes
+backend (STEP 2-4) sit behind the same ResourceManager interface, so every route
+here is identical in both.
+"""
 
 from __future__ import annotations
 
@@ -6,25 +16,18 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator
-from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, status
-from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry
 from prometheus_fastapi_instrumentator import Instrumentator
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from miniai.core import (
     PLACEMENTS,
-    InvalidRequestError,
-    InvalidTransitionError,
     Node,
     Scheduler,
     Task,
-    TaskNotFoundError,
     TaskStatus,
 )
 from miniai.service import (
@@ -35,12 +38,11 @@ from miniai.service import (
 from miniai.settings import Settings
 from miniai.store import InMemoryTaskRepository, SqliteTaskRepository, TaskRepository
 
+from .errors import install_error_handlers
 from .metrics import PlatformCollector
 from .schemas import ClusterSummary, NodeOut, Problem, TaskCreate, TaskOut
 
 log = logging.getLogger("miniai")
-
-PROBLEM_JSON = "application/problem+json"
 
 
 def build_resource_manager(settings: Settings) -> ResourceManager:
@@ -125,7 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    _install_error_handlers(app)
+    install_error_handlers(app)  # STEP 5: every error is RFC 9457 problem+json
 
     # Per-app registry so several apps (tests) in one process don't collide.
     registry = CollectorRegistry()
@@ -133,11 +135,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Instrumentator(
         registry=registry, excluded_handlers=["/metrics", "/healthz", "/readyz"]
     ).instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
-
-    # Distributed training jobs on the lab pool (Kueue); needs a cluster at call time.
-    from .training import router as training_router
-
-    app.include_router(training_router)
 
     @app.post("/api/v1/tasks", status_code=status.HTTP_201_CREATED, tags=["tasks"])
     def submit_task(body: TaskCreate, rm: RM) -> TaskOut:
@@ -214,46 +211,6 @@ async def _run_executor(rm: ResourceManager, interval: float) -> None:
                 log.info("task %s finished after simulated duration", t.id)
         except Exception:  # keep the loop alive; one bad tick must not kill it
             log.exception("simulated executor tick failed")
-
-
-def _problem(status_code: int, title: str, detail: str, **extra: object) -> JSONResponse:
-    body = Problem(title=title, status=status_code, detail=detail, **extra)  # type: ignore[arg-type]
-    return JSONResponse(
-        body.model_dump(exclude_none=True), status_code=status_code, media_type=PROBLEM_JSON
-    )
-
-
-def _install_error_handlers(app: FastAPI) -> None:
-    @app.exception_handler(TaskNotFoundError)
-    async def not_found(_: Request, exc: TaskNotFoundError) -> JSONResponse:
-        return _problem(404, "Task not found", str(exc), task_id=exc.task_id)
-
-    @app.exception_handler(InvalidTransitionError)
-    async def conflict(_: Request, exc: InvalidTransitionError) -> JSONResponse:
-        return _problem(
-            409,
-            "Invalid state transition",
-            str(exc),
-            task_id=exc.task_id,
-            current_status=exc.current,
-        )
-
-    @app.exception_handler(InvalidRequestError)
-    async def invalid(_: Request, exc: InvalidRequestError) -> JSONResponse:
-        return _problem(422, "Invalid task request", str(exc))
-
-    @app.exception_handler(StarletteHTTPException)
-    async def http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
-        # Every error is problem+json, including HTTPException from routers: the
-        # generated SDK parses error bodies by the declared Problem schema.
-        return _problem(exc.status_code, HTTPStatus(exc.status_code).phrase, str(exc.detail))
-
-    @app.exception_handler(RequestValidationError)
-    async def validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        detail = "; ".join(
-            f"{'.'.join(str(p) for p in e['loc'][1:])}: {e['msg']}" for e in exc.errors()
-        )
-        return _problem(422, "Invalid task request", detail)
 
 
 app = create_app()

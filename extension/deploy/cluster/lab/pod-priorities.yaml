@@ -1,0 +1,17 @@
+# Pod-level classes, used only by the native-mode contrast scenario.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: miniai-pod-low
+value: 100
+preemptionPolicy: Never
+globalDefault: false
+description: "lab: low-priority pods"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: miniai-pod-high
+value: 1000
+globalDefault: false
+description: "lab: high-priority pods (may preempt lower ones)"

@@ -1,4 +1,14 @@
-"""Resource manager that runs tasks as Kubernetes Jobs.
+"""Resource manager that runs tasks as Kubernetes Jobs (STEP 2-4).
+
+Where each step lives in this file:
+
+* STEP 2  submit()                         validate, build the Job (job.py), create it
+* STEP 3  __init__ informers, _snapshot(),  list-watch cache -> status (status.py);
+          complete(), cancel()              complete = annotate the Pod (KWOK Stage);
+                                            cancel = annotate the Job + suspend-keep /
+                                            activeDeadlineSeconds, never delete it
+* STEP 4  _queue_reasons(), workloads       Kueue mode (kueue.py);
+          reconcile_platform()              platform mode, a third implementation
 
 Kubernetes is the source of truth: a task *is* a Job (its labels/annotations
 hold the platform metadata), and status is derived from the Job + Pod objects
@@ -44,27 +54,22 @@ from miniai.core import (
 )
 
 from .informer import Informer
-from .objects import (
+from .job import (
     A_CANCELED,
     A_COMPLETE,
     HOSTNAME,
-    KUEUE_QUEUE,
     L_MANAGED,
     MANAGER,
     JobSpec,
     QueueMode,
     build_job,
-    gpu_nodes,
     job_name,
-    node_usage,
-    pod_is_active,
-    task_from_job,
 )
+from .kueue import KUEUE_GROUP, KUEUE_QUEUE, KUEUE_VERSION, queue_reasons
+from .status import gpu_nodes, node_usage, pod_is_active, task_from_job
 
 log = logging.getLogger("miniai.k8s")
 
-KUEUE_GROUP = "kueue.x-k8s.io"
-KUEUE_VERSION = "v1beta2"
 DEFAULT_NODE_SELECTOR = "miniai.io/pool notin (lab)"
 
 
@@ -173,19 +178,7 @@ class KubernetesResourceManager:
             return dict(self._platform_reasons)
         if self.mode is not QueueMode.KUEUE:
             return {}
-        out: dict[str, str] = {}
-        for wl in self.workloads.items():
-            owner: dict[str, Any] = next(iter(wl["metadata"].get("ownerReferences") or []), {})
-            conds = {c["type"]: c for c in wl.get("status", {}).get("conditions") or []}
-            pre = conds.get("Preempted")
-            qr = conds.get("QuotaReserved")
-            if pre and pre.get("status") == "True":
-                out[owner.get("name", "")] = (
-                    f"Kueue: preempted ({pre.get('reason')}): {pre.get('message')}"
-                )
-            elif qr and qr.get("status") == "False":
-                out[owner.get("name", "")] = f"Kueue: {qr.get('message')}"
-        return out
+        return queue_reasons(self.workloads.items())  # STEP 4: Workload conditions
 
     def _snapshot(self) -> list[Task]:
         pods_by_job: dict[str, list[dict[str, Any]]] = {}
@@ -226,6 +219,7 @@ class KubernetesResourceManager:
         return node_usage(self.nodes, holders, self._reserved)
 
     # ================================================================= writes
+    # STEP 2: submit = validate + create a Job. The informer sees it (read-your-writes).
     def submit(
         self, name: str, gpus: int, priority: int = 0, duration_s: float | None = None
     ) -> Task:
@@ -245,6 +239,7 @@ class KubernetesResourceManager:
         self.batch.create_namespaced_job(self.namespace, body)  # type: ignore[arg-type]
         return self._wait_for(spec.task_id, lambda t: True)
 
+    # STEP 3: complete / cancel. Both are state-machine checked (409 on a repeat, STEP 5).
     def complete(self, task_id: str) -> Task:
         task = self.get_task(task_id)
         if task.status is not TaskStatus.RUNNING:
@@ -303,7 +298,7 @@ class KubernetesResourceManager:
                     raise
             time.sleep(0.05)
 
-    # ======================================================= platform queueing
+    # ============================================ STEP 4 (third impl): platform queueing
     def _platform_loop(self) -> None:
         while not self._stop.is_set():
             self._dirty.wait(timeout=5)  # event-driven, with a periodic resync

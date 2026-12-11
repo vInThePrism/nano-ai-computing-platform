@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Lightest option: a whole fake control plane as local processes (no Docker needed).
+# STEP 1 (+ STEP 4 with --kueue): a whole fake cluster as local processes, no Docker.
 # kube-apiserver/etcd/kube-scheduler/kube-controller-manager are real binaries;
-# only kubelets are simulated.
+# only kubelets are simulated by KWOK (fake GPU nodes node-a 4, node-b 2).
 #
-#   deploy/cluster/up-kwok.sh            control plane + node-a/node-b
-#   deploy/cluster/up-kwok.sh --full     + Kueue as a local process (kueue-local.sh)
-#                                        + the scheduling lab (lab/up.sh)
-#                                        + miniai-scheduler (scheduler-local.sh)
-#                                        + KubeRay operator (kuberay-local.sh)
-#                                        + MultiKueue workers (multikueue/up.sh)
+#   deploy/cluster/up-kwok.sh           control plane + node-a/node-b + KWOK stages
+#   deploy/cluster/up-kwok.sh --kueue   + Kueue as a local process + queues (STEP 4)
 #
-# Requires: kwokctl, kubectl (+ go, openssl, python3 for --full).
+# The story lab (4x8 H800, scheduler plugins, MultiKueue, ...) is in
+# extension/deploy/cluster/up-kwok.sh, which calls this script first.
+#
+# Requires: kwokctl, kubectl (+ go, git, openssl, python3+PyYAML for --kueue).
 set -euo pipefail
 cd "$(dirname "$0")"
 source versions.env
@@ -20,12 +19,9 @@ kwokctl create cluster --name "$CLUSTER_NAME" --runtime binary --config kwok-sta
 kubectl config use-context "kwok-$CLUSTER_NAME"
 kubectl apply -f gpu-nodes.yaml
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
-if [[ "${1:-}" == "--full" ]]; then
-  ./kuberay-local.sh   # before Kueue: it enables the RayJob integration only if the CRDs exist
+if [[ "${1:-}" == "--kueue" ]]; then
   ./kueue-local.sh
-  kubectl apply -f kueue/queues.yaml
-  lab/up.sh
-  ./scheduler-local.sh
-  multikueue/up.sh     # two worker datacenters for the multikueue scenario
+  kubectl apply -f priorities.yaml
+  for _ in {1..30}; do kubectl apply -f kueue/queues.yaml && break; sleep 5; done
 fi
-kubectl get nodes
+kubectl get nodes -L nvidia.com/gpu.count

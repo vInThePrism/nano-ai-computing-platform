@@ -7,17 +7,10 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.165.1",
     "kubernetes>=37.0.3",
-    "opentelemetry-exporter-otlp-proto-http>=1.46",
-    "opentelemetry-sdk>=1.46",
     "prometheus-client>=0.26.0",
     "prometheus-fastapi-instrumentator>=8.1.0",
     "pydantic-settings>=2.16.4",
     "uvicorn[standard]>=0.55.0",
-]
-
-[project.optional-dependencies]
-controller = [
-    "kopf>=1.45.2",
 ]
 
 [dependency-groups]
@@ -49,9 +42,8 @@ target-version = "py311"
 # E/F: pycodestyle+pyflakes, I: isort, B: bugbear, UP: pyupgrade, SIM: simplify, RUF: ruff-specific
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
-[tool.ruff.lint.per-file-ignores]
-# The lab narrates in Chinese for the demo; full-width punctuation is intended.
-"src/miniai/lab/*" = ["RUF001", "E501"]
+# Module docstrings explain each step in Chinese; full-width punctuation is intended.
+ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
 strict = true
@@ -62,13 +54,6 @@ files = ["src"]
 module = ["kubernetes", "kubernetes.*"]
 follow_untyped_imports = false
 ignore_missing_imports = true
-disallow_untyped_calls = false
-
-[[tool.mypy.overrides]]
-# kopf type-checks handler signatures against full keyword protocols; handlers
-# that accept a subset of kwargs (the documented style) fail strict arg-type.
-module = ["miniai.controller.*"]
-disable_error_code = ["arg-type"]
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]

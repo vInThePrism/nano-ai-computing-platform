@@ -9,6 +9,8 @@
 #
 # Requires: go (toolchain auto-download allowed), git, openssl, kubectl, python3+PyYAML.
 # Usage: deploy/cluster/kueue-local.sh [start|stop]
+#   KUEUE_CONFIG_EXTRA=<file>  Configuration fields to merge (default kueue/config-extra.yaml)
+#   KUEUE_PRE_APPLY="<files>"  manifests applied before Kueue starts
 #
 # Several instances can run side by side (MultiKueue: one per cluster):
 #   KUEUE_INSTANCE=dc-east KUEUE_PORT_OFFSET=100 KUBE_CONTEXT=kwok-miniai-dc-east ./kueue-local.sh
@@ -53,9 +55,9 @@ fi
 
 echo ">> [$INSTANCE] CRDs and webhook configurations in $CTX (-> https://127.0.0.1:$WEBHOOK_PORT)"
 k apply --server-side -f "$SRC/config/components/crd/bases/" >/dev/null
-# Kueue only starts its ProvisioningRequest admission check if this CRD exists
-# when it boots (cluster-autoscaler normally installs it).
-k apply --server-side -f autoscaling/provisioningrequest-crd.yaml >/dev/null
+# Extra manifests that must exist before Kueue boots (the extension passes the
+# ProvisioningRequest CRD: Kueue only starts that admission check if it exists).
+for f in ${KUEUE_PRE_APPLY:-}; do k apply --server-side -f "$f" >/dev/null; done
 k create namespace kueue-system --dry-run=client -o yaml | k apply -f - >/dev/null
 python3 - "$SRC/config/components/webhook/manifests.yaml" "$CERTS/tls.crt" "$WEBHOOK_PORT" <<'EOF' | k apply -f -
 import base64, sys, yaml
@@ -81,7 +83,7 @@ metrics: {bindAddress: ":$METRICS_PORT"}
 webhook: {port: $WEBHOOK_PORT, certDir: "$CERTS"}
 leaderElection: {leaderElect: false}
 internalCertManagement: {enable: false}
-$(cat kueue/config-extra.yaml)
+$(cat "${KUEUE_CONFIG_EXTRA:-kueue/config-extra.yaml}")
 EOF
 
 stop   # and wait for the old process to release its ports
