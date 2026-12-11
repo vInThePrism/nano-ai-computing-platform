@@ -59,7 +59,7 @@ def build_resource_manager(settings: Settings) -> ResourceManager:
             queueing=settings.queueing,
             node_selector=settings.k8s_node_selector,
         )
-    nodes = tuple(Node(n.name, n.gpus, n.gpu_model) for n in settings.nodes)
+    nodes = tuple(Node(n.name, n.gpus, n.gpu_model, ready=n.ready) for n in settings.nodes)
 
     def factory() -> Scheduler:
         return Scheduler(

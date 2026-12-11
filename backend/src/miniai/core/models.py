@@ -44,6 +44,9 @@ class Node:
     gpu_model: str = "generic"
     gpu_topology: str | None = None
     """Key into core.gputopo.TOPOLOGIES; None = treat GPUs as interchangeable."""
+    ready: bool = True
+    """NotReady nodes take no new placements; tasks already running there keep
+    their GPUs (like a cordoned / NotReady Kubernetes node without eviction)."""
 
     def __post_init__(self) -> None:
         if self.gpus <= 0:
