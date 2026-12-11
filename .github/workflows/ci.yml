@@ -17,7 +17,7 @@ jobs:
     name: backend (lint, typecheck, test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -35,7 +35,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -49,7 +49,7 @@ jobs:
     name: OpenAPI types are up to date
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-node@v4
         with:
@@ -63,7 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: helm/kind-action@v1
         with:
           cluster_name: miniai
@@ -91,7 +91,7 @@ jobs:
     name: extension (lint, typecheck, test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -105,7 +105,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: extension-backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Three kind clusters (manager + 2 MultiKueue workers) exhaust the
       # runner's default inotify instances: the third cluster's pods crash.
       - run: sudo sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=1048576
@@ -169,7 +169,7 @@ jobs:
     name: extension Prometheus rules (promtool check + unit tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: promtool check rules / test rules
         run: |
           docker run --rm -v "$PWD/extension/deploy/observability/prometheus:/rules" -w /rules \
@@ -184,7 +184,7 @@ jobs:
       run:
         working-directory: extension/scheduler
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: extension/scheduler/go.mod
@@ -200,7 +200,7 @@ jobs:
       run:
         working-directory: extension/controllers/go-gputask
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: extension/controllers/go-gputask/go.mod
@@ -214,7 +214,7 @@ jobs:
     name: docker compose up (simulated mode)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker compose up --build --wait --wait-timeout 180
       - run: |
           curl -sf localhost:8080/api/v1/tasks -H 'content-type: application/json' \
