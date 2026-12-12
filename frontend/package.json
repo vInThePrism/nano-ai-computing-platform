@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
-    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-query": "^5.108.7",
     "antd": "^6.7.2",
     "dayjs": "^1.11.23",
     "openapi-fetch": "^0.17.0",
