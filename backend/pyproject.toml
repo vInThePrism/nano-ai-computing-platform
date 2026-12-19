@@ -5,7 +5,7 @@ description = "Nano AI Computing Platform - GPU task scheduling backend"
 license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.165.1",
+    "fastapi>=0.168.1",
     "kubernetes>=37.0.3",
     "prometheus-client>=0.26.0",
     "prometheus-fastapi-instrumentator>=8.1.0",
